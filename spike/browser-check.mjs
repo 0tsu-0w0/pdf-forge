@@ -31,6 +31,7 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  page.on("response", (r) => r.status() >= 400 && errors.push(`HTTP ${r.status()}: ${r.url()}`));
   await page.goto("http://127.0.0.1:4173/");
   await page.getByText("準備完了").waitFor({ timeout: 30000 });
 

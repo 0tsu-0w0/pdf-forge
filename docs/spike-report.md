@@ -64,14 +64,18 @@ Web 版の検証画面（`apps/web`）で、PDFium を Web Worker 内で動か�
 
 ## Windows（Tauri / WebView2）での確認
 
-GitHub Actions（windows-latest）で次を行う。結果は下に追記する。
+GitHub Actions（windows-latest）で確認した（[CI 実行 #47778405932](https://github.com/0tsu-0w0/pdf-forge/actions/runs/47778405932)）。
 
-- Node.js で検証スクリプト（上表と同じ項目）
-- Edge（WebView2 と同じエンジン）で Web 版の検証画面
-- Tauri でデスクトップ版をビルドし、NSIS インストーラーを作成
-- ビルドしたアプリを起動して、10秒間落ちないことを確認
+| 項目 | 結果 |
+| :-- | :-- |
+| Node.js で検証スクリプト | Linux と同じく 12/13 OK（9b の qpdf 修復のみ既知の失敗）。画像入り22MB：読み込み 3ms、1ページ描画 25ms、結合＋保存 43ms |
+| Edge（WebView2 と同じエンジン）で Web 版 | PDFium 初期化 43ms、205ページ読み込み・結合＋サムネイル 836ms、全ページA4化 2,209ms、保存 51ms。画面スレッドの JS ヒープ 28MB |
+| Tauri でビルド | 成功。NSIS インストーラー `pdf-forge_0.0.0_x64-setup.exe` は **3.8MB**（PDFium の WASM を含む） |
+| 起動確認 | アプリを起動し、10秒間落ちずに動作 |
 
-（CI 結果待ち）
+- Edge では読み込み時に HTTP 404 が1件出た。アプリの動作には影響がなく、favicon の要求と見られる（次回の CI から URL を記録するようにした）。
+- 起動確認は「プロセスが落ちないこと」まで。WebView2 の画面内で PDF を開く操作の自動テスト（tauri-driver による WebDriver テスト）は、MVP の開発に合わせて追加する。
+- インストーラーは CI の成果物（`pdf-forge-windows-installer`）からダウンロードできる。署名していないため、実行時に SmartScreen の警告が出る。
 
 ## 分かったこと・本実装への申し送り
 
