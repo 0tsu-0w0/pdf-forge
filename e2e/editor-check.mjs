@@ -135,7 +135,7 @@ try {
   // 保存した PDF を pdf.js で読み直して確かめる
   const doc = await pdfjs.getDocument({
     data: new Uint8Array(readFileSync(saved)),
-    standardFontDataUrl: join(root, "node_modules/pdfjs-dist/standard_fonts/"),
+    standardFontDataUrl: join(root, "node_modules/pdfjs-dist/standard_fonts").replaceAll("\\", "/") + "/",
   }).promise;
   check(doc.numPages === 99, `保存した PDF は 99 ページ（${doc.numPages}）`);
   const p1 = await doc.getPage(1);
