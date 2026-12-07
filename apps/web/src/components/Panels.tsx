@@ -188,12 +188,28 @@ export function Toasts() {
 
 export function Busy() {
   const busy = useEditor((s) => s.busy);
-  if (!busy) return null;
+  // 処理の途中でダイアログ（パスワード・ファイルの順番など）を出しているときは隠す
+  const dialog = useEditor((s) => s.dialog);
+  if (!busy || dialog) return null;
+  const pct = busy.progress === null ? null : Math.round(busy.progress * 100);
   return (
     <div className="busy" role="alert" aria-busy="true">
       <div className="busy-box">
-        <div className="spinner" aria-hidden />
-        {busy}
+        <div className="busy-line">
+          {pct === null && <div className="spinner" aria-hidden />}
+          <span>{busy.message}</span>
+          {pct !== null && <span className="busy-pct">{pct}%</span>}
+        </div>
+        {pct !== null && (
+          <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+            <div className="progress-bar" style={{ width: `${pct}%` }} />
+          </div>
+        )}
+        {busy.cancel && (
+          <button className="busy-cancel" onClick={busy.cancel} data-testid="busy-cancel">
+            中止
+          </button>
+        )}
       </div>
     </div>
   );

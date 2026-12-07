@@ -17,7 +17,7 @@ import {
   type PageRef,
   type SourceInfo,
 } from "@pdf-forge/core";
-import { exportDocument, FontSubsetter, PasswordError, PdfiumEngine, type ExportImage } from "../src";
+import { exportDocument, ExportAbortedError, FontSubsetter, PasswordError, PdfiumEngine, type ExportImage } from "../src";
 
 const require = createRequire(import.meta.url);
 const A4 = PAPER_SIZES.A4;
@@ -72,7 +72,7 @@ beforeAll(async () => {
 });
 
 describe("exportDocument", () => {
-  it("並べ替え・削除・空白挿入・複製・他ファイルの結合", () => {
+  it("並べ替え・削除・空白挿入・複製・他ファイルの結合", async () => {
     const a = makePdf("A", [A4, A4, A4]);
     const b = makePdf("B", [LETTER]);
     const sa = sourceInfo("a", a);
@@ -84,7 +84,7 @@ describe("exportDocument", () => {
     s = insertPages(s, 2, [blankPage(A4)]); // B-1, A-1, 空白, A-3
     s = duplicatePages(s, [a3]).state; // B-1, A-1, 空白, A-3, A-3
 
-    const bytes = exportDocument(engine, s, new Map([["a", { bytes: a }], ["b", { bytes: b }]]), new Map());
+    const bytes = await exportDocument(engine, s, new Map([["a", { bytes: a }], ["b", { bytes: b }]]), new Map());
     const doc = engine.open(bytes);
     const texts = Array.from({ length: doc.pageCount }, (_, i) => doc.extractText(i).trim());
     expect(texts).toEqual(["B-1", "A-1", "", "A-3", "A-3"]);
@@ -98,7 +98,7 @@ describe("exportDocument", () => {
   for (const srcRot of [0, 1] as const)
     for (const extra of [0, 90, 180, 270] as const) for (const resize of [false, true]) cases.push({ srcRot, extra, resize });
 
-  it.each(cases)("オーバーレイの位置：元の回転 $srcRot×90° / 追加 $extra° / サイズ変更 $resize", ({ srcRot, extra, resize }) => {
+  it.each(cases)("オーバーレイの位置：元の回転 $srcRot×90° / 追加 $extra° / サイズ変更 $resize", async ({ srcRot, extra, resize }) => {
     const src = makePdf("R", [{ width: 400, height: 300 }], [srcRot]);
     const info = sourceInfo("r", src);
     let s: DocumentState = { pages: pagesFromSource(info) };
@@ -112,7 +112,7 @@ describe("exportDocument", () => {
       ...s.pages[0],
       overlays: [{ id: newId("o"), type: "image", imageId: "red", ...box }],
     };
-    const bytes = exportDocument(engine, { pages: [page] }, new Map([["r", { bytes: src }]]), new Map([["red", red]]));
+    const bytes = await exportDocument(engine, { pages: [page] }, new Map([["r", { bytes: src }]]), new Map([["red", red]]));
 
     const doc = engine.open(bytes);
     const size = doc.pageSize(0);
@@ -128,13 +128,13 @@ describe("exportDocument", () => {
     doc.close();
   });
 
-  it("サイズ変更：縦横比を保って中央に配置される", () => {
+  it("サイズ変更：縦横比を保って中央に配置される", async () => {
     const src = makePdf("L", [{ width: 842, height: 595 }]);
     const info = sourceInfo("l", src);
     let s: DocumentState = { pages: pagesFromSource(info) };
     s = resizePages(s, [s.pages[0].id], { ...A4, mode: "fit", margins: { top: 0, right: 0, bottom: 0, left: 0 } });
     const g = pageGeometry(s.pages[0]);
-    const bytes = exportDocument(engine, s, new Map([["l", { bytes: src }]]), new Map());
+    const bytes = await exportDocument(engine, s, new Map([["l", { bytes: src }]]), new Map());
     const doc = engine.open(bytes);
     expect(doc.pageSize(0).width).toBeCloseTo(A4.width, 0);
     // 中身の上と下は白い余白
@@ -143,7 +143,7 @@ describe("exportDocument", () => {
     doc.close();
   });
 
-  it("日本語テキストのオーバーレイ（複数行・色）", () => {
+  it("日本語テキストのオーバーレイ（複数行・色）", async () => {
     const page = blankPage(A4);
     page.overlays.push({
       id: "t",
@@ -156,7 +156,7 @@ describe("exportDocument", () => {
       fontSize: 20,
       color: "#cc0000",
     });
-    const bytes = exportDocument(engine, { pages: [page] }, new Map(), new Map(), {
+    const bytes = await exportDocument(engine, { pages: [page] }, new Map(), new Map(), {
       font: { bytes: fontBytes, subsetter },
       title: "テスト",
     });
@@ -168,13 +168,13 @@ describe("exportDocument", () => {
     doc.close();
   });
 
-  it("テキストがあるのにフォントがなければエラー", () => {
+  it("テキストがあるのにフォントがなければエラー", async () => {
     const page = blankPage(A4);
     page.overlays.push({ id: "t", type: "text", x: 0, y: 0, width: 10, height: 10, text: "あ", fontSize: 10, color: "#000000" });
-    expect(() => exportDocument(engine, { pages: [page] }, new Map(), new Map())).toThrow();
+    await expect(exportDocument(engine, { pages: [page] }, new Map(), new Map())).rejects.toThrow();
   });
 
-  it("パスワード付きPDFは PasswordError、正しいパスワードで書き出せる", () => {
+  it("パスワード付きPDFは PasswordError、正しいパスワードで書き出せる", async () => {
     const plain = makePdf("P", [A4]);
     const doc = engine.open(plain);
     doc.setEncryption("secret", "owner");
@@ -188,9 +188,38 @@ describe("exportDocument", () => {
       d.close();
       return r;
     })();
-    const out = exportDocument(engine, { pages: pagesFromSource(info) }, new Map([["p", { bytes: encrypted, password: "secret" }]]), new Map());
+    const out = await exportDocument(engine, { pages: pagesFromSource(info) }, new Map([["p", { bytes: encrypted, password: "secret" }]]), new Map());
     const re = engine.open(out); // 書き出したものはパスワードなしで開ける
     expect(re.extractText(0)).toContain("P-1");
     re.close();
+  });
+
+  it("進み具合を知らせ、中止できる", async () => {
+    const pages = Array.from({ length: 300 }, () => blankPage(A4));
+    const seen: number[] = [];
+    await exportDocument(engine, { pages }, new Map(), new Map(), { onProgress: (done, total) => {
+      expect(total).toBe(300);
+      seen.push(done);
+    } });
+    expect(seen.at(-1)).toBe(300);
+    expect(seen).toEqual([...seen].sort((a, b) => a - b));
+
+    const ac = new AbortController();
+    ac.abort();
+    await expect(exportDocument(engine, { pages }, new Map(), new Map(), { signal: ac.signal })).rejects.toBeInstanceOf(ExportAbortedError);
+
+    // 途中で中止（最初の進捗の知らせで中止を指示）
+    const ac2 = new AbortController();
+    let calls = 0;
+    const big = Array.from({ length: 3000 }, () => blankPage(A4));
+    const p = exportDocument(engine, { pages: big }, new Map(), new Map(), {
+      signal: ac2.signal,
+      onProgress: () => {
+        calls++;
+        ac2.abort();
+      },
+    });
+    await expect(p).rejects.toBeInstanceOf(ExportAbortedError);
+    expect(calls).toBeGreaterThan(0);
   });
 });

@@ -27,10 +27,12 @@ import {
   type PageRef,
   type ResizeSpec,
   type Size,
+  type SourceInfo,
   type TextOverlay,
 } from "@pdf-forge/core";
 import { registerImageUrl } from "../lib/image-urls";
 import { forgetSources, pdf } from "../lib/pdf-client";
+import * as Comlink from "comlink";
 import { platform, type PickedFile } from "../platform";
 import {
   askPassword,
@@ -41,6 +43,9 @@ import {
   toast,
   useEditor,
   withBusy,
+  askFiles,
+  type BusyTask,
+  type FilesResult,
 } from "./store";
 
 const isPdf = (f: PickedFile) => f.mime === "application/pdf" || f.name.toLowerCase().endsWith(".pdf");
@@ -142,25 +147,72 @@ async function imageToPage(file: PickedFile): Promise<PageRef> {
   return imagePage(info.id, info, paper, 0);
 }
 
-/** ファイル（PDF・画像）をページにする。PDF は 1ファイル目の保存先を返す */
-async function filesToPages(files: PickedFile[]): Promise<{ pages: PageRef[]; opened: number }> {
-  const pages: PageRef[] = [];
-  let opened = 0;
+/** 読み込んだファイル（PDF は元ファイルとして Worker に登録済み、画像は1ページ分） */
+type Loaded = { key: string; file: PickedFile } & ({ kind: "pdf"; source: SourceInfo } | { kind: "image"; page: PageRef });
+
+/** ファイルを順に読み込む。途中で中止・失敗したら、読み込んだ元ファイルを解放する */
+async function loadFiles(files: PickedFile[], task: BusyTask): Promise<Loaded[]> {
+  const loaded: Loaded[] = [];
   const skipped: string[] = [];
-  for (const f of files) {
-    if (isPdf(f)) {
-      const src = await openPdf(f);
-      if (src) {
-        pages.push(...pagesFromSource(src));
-        opened++;
-      }
-    } else if (isImage(f)) {
-      pages.push(await imageToPage(f));
-      opened++;
-    } else skipped.push(f.name);
+  try {
+    for (const [i, f] of files.entries()) {
+      task.check();
+      if (files.length > 1) task.message(`ファイルを開いています…（${i + 1}/${files.length}）`);
+      task.progress(i, files.length);
+      const key = `f${i}`;
+      if (isPdf(f)) {
+        const source = await openPdf(f);
+        if (source) loaded.push({ key, file: f, kind: "pdf", source });
+      } else if (isImage(f)) {
+        loaded.push({ key, file: f, kind: "image", page: await imageToPage(f) });
+      } else skipped.push(f.name);
+    }
+    task.progress(files.length, files.length);
+    task.check();
+  } catch (e) {
+    await releaseLoaded(loaded);
+    throw e;
   }
   if (skipped.length) toast(`PDF・画像以外のファイルは開けません：${skipped.join("、")}`, "error");
-  return { pages, opened };
+  return loaded;
+}
+
+async function releaseLoaded(items: Loaded[]) {
+  await releaseSources(items.flatMap((l) => (l.kind === "pdf" ? [l.source.id] : [])));
+}
+
+/**
+ * 読み込んだファイルの順番・使うページ（・挿入位置）を選んでもらい、ページにする。
+ * キャンセルなら null（読み込んだ元ファイルは解放する）
+ */
+async function arrange(
+  loaded: Loaded[],
+  mode: "open" | "insert",
+  at: number,
+): Promise<{ pages: PageRef[]; at: number; used: Loaded[] } | null> {
+  const ask = mode === "open" ? loaded.length > 1 : loaded.length > 1 || loaded.some((l) => l.kind === "pdf");
+  let result: FilesResult | null = { items: loaded.map((l) => ({ key: l.key, pages: null })), at };
+  if (ask) {
+    result = await askFiles({
+      mode,
+      items: loaded.map((l) => ({
+        key: l.key,
+        name: l.file.name,
+        kind: l.kind,
+        pageCount: l.kind === "pdf" ? l.source.pageCount : 1,
+      })),
+      docPages: getDoc().pages.length,
+      defaultAt: at,
+    });
+  }
+  const used = result ? result.items.map((r) => loaded.find((l) => l.key === r.key)!) : [];
+  await releaseLoaded(loaded.filter((l) => !used.includes(l)));
+  if (!result || !used.length) return null;
+  const pages = result.items.flatMap((r, i) => {
+    const l = used[i];
+    return l.kind === "pdf" ? pagesFromSource(l.source, r.pages ?? undefined) : [l.page];
+  });
+  return { pages, at: result.at, used };
 }
 
 /** 今の文書を閉じてよいか（未保存なら確認） */
@@ -171,48 +223,62 @@ async function confirmDiscard(): Promise<boolean> {
   return confirmDialog("保存していない変更があります", "変更を破棄して続けますか？", "破棄して続ける");
 }
 
-/** 新しく開く（今の文書を置き換える） */
+/** 新しく開く（今の文書を置き換える）。複数なら順番と使うページを選んでから結合する */
 export async function openAsNew(files: PickedFile[]) {
   if (!files.length || !(await confirmDiscard())) return;
-  await withBusy("ファイルを開いています…", async () => {
-    const before = Object.keys(useEditor.getState().sources);
-    const { pages, opened } = await filesToPages(files);
-    if (!opened) return;
-    const doc: DocumentState = { pages };
-    const single = files.length === 1 && isPdf(files[0]);
-    await releaseSources(before);
-    useEditor.setState((s) => ({
-      history: createHistory(doc),
-      // 1つのPDFをそのまま開いた状態は「保存済み」。結合・画像から作った場合は未保存
-      savedState: single ? doc : null,
-      saveTarget: single ? files[0].target : null,
-      fileName: single ? stripExt(files[0].name) : files.length === 1 ? stripExt(files[0].name) : "結合",
-      selection: [],
-      anchor: null,
-      activePageId: pages[0]?.id ?? null,
-      selectedOverlay: null,
-      editingOverlay: null,
-      session: s.session + 1,
-    }));
-    if (pages[0]) requestScroll(pages[0].id);
-  });
+  await withBusy(
+    "ファイルを開いています…",
+    async (task) => {
+      const before = Object.keys(useEditor.getState().sources);
+      const loaded = await loadFiles(files, task);
+      if (!loaded.length) return;
+      const r = await arrange(loaded, "open", 0);
+      if (!r) return;
+      const { pages, used } = r;
+      const doc: DocumentState = { pages };
+      // 1つのPDFをそのまま開いた状態は「保存済み」で、上書き保存できる。結合・画像から作った場合は未保存
+      const single = used.length === 1 && used[0].kind === "pdf" && pages.length === used[0].source.pageCount;
+      await releaseSources(before);
+      useEditor.setState((s) => ({
+        history: createHistory(doc),
+        savedState: single ? doc : null,
+        saveTarget: single ? used[0].file.target : null,
+        fileName: used.length === 1 ? stripExt(used[0].file.name) : "結合",
+        selection: [],
+        anchor: null,
+        activePageId: pages[0]?.id ?? null,
+        selectedOverlay: null,
+        editingOverlay: null,
+        session: s.session + 1,
+      }));
+      if (pages[0]) requestScroll(pages[0].id);
+    },
+    { cancellable: true },
+  );
 }
 
-/** 今の文書に追加する（at 省略時は挿入位置） */
+/** 今の文書に追加する。PDF なら使うページと挿入位置を選んでもらう（at は既定の挿入位置） */
 export async function insertFiles(files: PickedFile[], at = insertionIndex()) {
   if (!files.length) return;
   if (!getDoc().pages.length) return openAsNew(files);
-  await withBusy("ファイルを読み込んでいます…", async () => {
-    const { pages } = await filesToPages(files);
-    if (!pages.length) return;
-    commit((d) => insertPages(d, at, pages), {
-      selection: pages.map((p) => p.id),
-      anchor: pages[0].id,
-      activePageId: pages[0].id,
-    });
-    requestScroll(pages[0].id);
-    toast(`${pages.length}ページを追加しました`);
-  });
+  await withBusy(
+    "ファイルを読み込んでいます…",
+    async (task) => {
+      const loaded = await loadFiles(files, task);
+      if (!loaded.length) return;
+      const r = await arrange(loaded, "insert", at);
+      if (!r) return;
+      const { pages } = r;
+      commit((d) => insertPages(d, r.at, pages), {
+        selection: pages.map((p) => p.id),
+        anchor: pages[0].id,
+        activePageId: pages[0].id,
+      });
+      requestScroll(pages[0].id);
+      toast(`${pages.length}ページを追加しました`);
+    },
+    { cancellable: true },
+  );
 }
 
 export async function openWithDialog() {
@@ -403,9 +469,17 @@ export function deleteOverlay(pageId: string, overlayId: string) {
 
 // ---------- 保存 ----------
 
-async function exportDoc(doc: DocumentState, title: string) {
+async function exportDoc(doc: DocumentState, title: string, task: BusyTask) {
   if (!doc.pages.length) throw new Error("ページがありません");
-  return pdf.export(doc, title);
+  const onAbort = () => void pdf.cancelExport();
+  task.signal.addEventListener("abort", onAbort);
+  try {
+    const bytes = await pdf.export(doc, title, Comlink.proxy((done: number, total: number) => task.progress(done, total)));
+    task.check();
+    return bytes;
+  } finally {
+    task.signal.removeEventListener("abort", onAbort);
+  }
 }
 
 export async function save() {
@@ -413,20 +487,29 @@ export async function save() {
   if (!s.history.present.pages.length) return;
   if (!s.saveTarget || !platform.canOverwrite) return saveAs();
   const doc = s.history.present;
-  await withBusy("保存しています…", async () => {
-    const bytes = await exportDoc(doc, s.fileName);
-    await platform.overwrite(bytes, s.saveTarget!);
-    useEditor.setState({ savedState: doc });
-    toast(`${s.saveTarget!.name} に上書き保存しました`);
-  });
+  await withBusy(
+    "保存しています…",
+    async (task) => {
+      const bytes = await exportDoc(doc, s.fileName, task);
+      task.lock();
+      await platform.overwrite(bytes, s.saveTarget!);
+      useEditor.setState({ savedState: doc });
+      toast(`${s.saveTarget!.name} に上書き保存しました`);
+    },
+    { cancellable: true },
+  );
 }
 
 export async function saveAs() {
   const s = useEditor.getState();
   const doc = s.history.present;
   if (!doc.pages.length) return;
-  await withBusy("保存しています…", async () => {
-    const bytes = await exportDoc(doc, s.fileName);
+  await withBusy(
+    "保存しています…",
+    async (task) => {
+    const bytes = await exportDoc(doc, s.fileName, task);
+    task.lock();
+    task.message("保存しています…");
     const result = await platform.saveAs(bytes, `${s.fileName || "document"}.pdf`);
     if (result === null) return;
     if (result === "downloaded") {
@@ -436,7 +519,9 @@ export async function saveAs() {
       useEditor.setState({ savedState: doc, saveTarget: result, fileName: stripExt(result.name) });
       toast(`${result.name} に保存しました`);
     }
-  });
+    },
+    { cancellable: true },
+  );
 }
 
 /** 選択中のページだけを新しいPDFとして保存 */
@@ -444,11 +529,16 @@ export async function extractSelected() {
   const ids = targetPageIds();
   if (!ids.length) return toast("抜き出すページを選んでください", "error");
   const s = useEditor.getState();
-  await withBusy("書き出しています…", async () => {
-    const bytes = await exportDoc(pickPages(s.history.present, ids), `${s.fileName}（抜粋）`);
-    const r = await platform.saveAs(bytes, `${s.fileName || "document"}_抜粋.pdf`);
-    if (r) toast(`${ids.length}ページを書き出しました`);
-  });
+  await withBusy(
+    "書き出しています…",
+    async (task) => {
+      const bytes = await exportDoc(pickPages(s.history.present, ids), `${s.fileName}（抜粋）`, task);
+      task.lock();
+      const r = await platform.saveAs(bytes, `${s.fileName || "document"}_抜粋.pdf`);
+      if (r) toast(`${ids.length}ページを書き出しました`);
+    },
+    { cancellable: true },
+  );
 }
 
 /** 未使用の資源の数（デバッグ・表示用） */

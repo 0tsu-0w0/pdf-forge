@@ -38,15 +38,29 @@ export interface ExportOptions {
   /** 追加テキスト用のフォント（テキストがあるときは必須） */
   font?: { bytes: Uint8Array; subsetter: FontSubsetter };
   title?: string;
+  /** 進み具合（書き出したページ数 / 全ページ数）。ときどき呼ばれる */
+  onProgress?: (done: number, total: number) => void;
+  /** 中止の合図。中止されたら AbortError を投げる */
+  signal?: AbortSignal;
 }
 
-export function exportDocument(
+/** 長い書き出しの途中で、ほかの処理（中止の合図など）を受け付けるための間隔（ミリ秒） */
+const YIELD_INTERVAL = 50;
+
+export class ExportAbortedError extends Error {
+  override name = "AbortError";
+  constructor() {
+    super("書き出しを中止しました");
+  }
+}
+
+export async function exportDocument(
   engine: PdfiumEngine,
   state: DocumentState,
   sources: ReadonlyMap<string, ExportSource>,
   images: ReadonlyMap<string, ExportImage>,
   options: ExportOptions = {},
-): Uint8Array {
+): Promise<Uint8Array> {
   const opened = new Map<string, PdfDocument>();
   const flattened = new Map<string, PdfDocument>();
   const out = engine.createEmpty();
@@ -62,10 +76,23 @@ export function exportDocument(
     return doc;
   };
 
+  const pageCount = state.pages.length;
+  let lastYield = performance.now();
+  const checkpoint = async (done: number, force = false) => {
+    if (!force && performance.now() - lastYield < YIELD_INTERVAL) return;
+    options.onProgress?.(done, pageCount);
+    await new Promise((r) => setTimeout(r, 0));
+    lastYield = performance.now();
+    if (options.signal?.aborted) throw new ExportAbortedError();
+  };
+
   try {
+    if (options.signal?.aborted) throw new ExportAbortedError();
     const font = loadFontIfNeeded(out, state, options);
 
-    state.pages.forEach((page, i) => {
+    for (let i = 0; i < pageCount; i++) {
+      await checkpoint(i);
+      const page = state.pages[i];
       const g = pageGeometry(page);
       // ページの「表示座標（y上向き、原点は表示の左下）」→ PDF のページ座標
       let userFromDisplay: Matrix = IDENTITY;
@@ -97,8 +124,9 @@ export function exportDocument(
       }
 
       if (page.overlays.length) placeOverlays(out, i, page, g.size.height, userFromDisplay, images, font);
-    });
+    }
 
+    await checkpoint(pageCount, true);
     if (options.title) out.setTitle(options.title);
     return out.save();
   } finally {

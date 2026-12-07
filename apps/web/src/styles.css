@@ -629,8 +629,10 @@ button.big small {
 }
 .busy-box {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 12px;
+  min-width: 280px;
   background: var(--panel);
   padding: 16px 24px;
   border-radius: var(--radius);
@@ -684,4 +686,90 @@ button.big small {
 }
 .align-cell:disabled {
   opacity: 0.4;
+}
+
+/* ---- 処理中：進み具合と中止 ---- */
+.busy-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.busy-pct {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.progress-bar {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s;
+}
+.busy-cancel {
+  align-self: flex-end;
+}
+
+/* ---- ファイルの順番・ページ範囲 ---- */
+.files-list {
+  list-style: none;
+  margin: 8px 0 16px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.files-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 200px auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.files-row:last-child {
+  border-bottom: 0;
+}
+.files-no {
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.files-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.files-name small {
+  color: var(--muted);
+}
+.files-range {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.files-range input {
+  width: 100%;
+}
+.files-actions {
+  display: flex;
+  gap: 4px;
+}
+.files-actions button {
+  min-width: 30px;
+}
+.files-after {
+  width: 64px;
+  margin: 0 4px;
+}
+.files-total {
+  color: var(--muted);
 }

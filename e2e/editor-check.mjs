@@ -70,11 +70,16 @@ try {
   await page.goto(url);
   await shot("1-home");
 
-  // 開く（2つ選ぶと結合される）
+  // 開く（2つ選ぶと、順番を決めてから結合する）
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("home-open").click()]);
-  await chooser.setFiles([join(fixtures, "jp-100.pdf"), join(fixtures, "landscape-2.pdf")]);
+  await chooser.setFiles([join(fixtures, "landscape-2.pdf"), join(fixtures, "jp-100.pdf")]);
+  await page.getByTestId("files-row").nth(1).waitFor();
+  check((await page.getByTestId("files-row").count()) === 2, "結合するファイルの一覧が出る");
+  await page.getByRole("button", { name: "jp-100.pdf を上へ" }).click();
+  await shot("2a-merge-dialog");
+  await page.getByTestId("files-ok").click();
   await pageCount(102);
-  check(true, "2つのPDFを結合して開く（102ページ）");
+  check(true, "順番を入れ替えて結合して開く（102ページ）");
   await shot("2-opened");
 
   // 範囲で選んで削除
@@ -99,9 +104,27 @@ try {
 
   // サイズ変更（選択中の1ページを A4・縦横比を保つ）
   await page.getByTestId("resize").click();
+  // カスタム用紙の単位：A4 相当の 210mm はインチで 8.27
+  const paperSelect = page.locator(".modal select").first();
+  await paperSelect.selectOption("custom");
+  await page.getByLabel("単位").selectOption("inch");
+  const widthInch = await page.getByLabel(/^幅/).inputValue();
+  check(widthInch === "8.27", `カスタム用紙の単位をインチにすると 210mm → ${widthInch}`);
+  await paperSelect.selectOption("A4");
   await shot("3-resize-dialog");
   await page.getByRole("button", { name: /ページに適用/ }).click();
   check((await state()).pages[0].resized, "サイズ変更");
+
+  // 他の PDF から一部のページだけを、指定した位置に挿入（landscape-2 の 2ページ目を 1ページ目の後ろへ）
+  const [chooser2] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: /PDFを挿入/ }).click()]);
+  await chooser2.setFiles([join(fixtures, "landscape-2.pdf")]);
+  await page.getByTestId("files-range").fill("2");
+  await page.getByTestId("files-after").fill("1");
+  await shot("3b-insert-dialog");
+  await page.getByTestId("files-ok").click();
+  await pageCount(100);
+  check(true, "他の PDF の2ページ目だけを 1ページ目の後ろに挿入（100ページ）");
+  await page.getByTestId("thumb").first().click();
 
   // テキストを書き込む
   await page.getByTestId("text-tool").click();
@@ -137,16 +160,35 @@ try {
     data: new Uint8Array(readFileSync(saved)),
     standardFontDataUrl: join(root, "node_modules/pdfjs-dist/standard_fonts").replaceAll("\\", "/") + "/",
   }).promise;
-  check(doc.numPages === 99, `保存した PDF は 99 ページ（${doc.numPages}）`);
+  check(doc.numPages === 100, `保存した PDF は 100 ページ（${doc.numPages}）`);
   const p1 = await doc.getPage(1);
   const vp = p1.getViewport({ scale: 1 });
   check(Math.round(vp.width) === 842 && Math.round(vp.height) === 595, `1ページ目は A4 横（${Math.round(vp.width)}×${Math.round(vp.height)}pt）`);
   const text = (await p1.getTextContent()).items.map((i) => i.str).join("");
   check(text.includes("テスト書き込み"), "書き込んだテキストが PDF に入っている");
-  const last = await doc.getPage(99);
+  const p2 = await doc.getPage(2);
+  const v2 = p2.getViewport({ scale: 1 });
+  const t2 = (await p2.getTextContent()).items.map((i) => i.str).join("");
+  check(v2.width > v2.height && t2.includes("2"), `2ページ目は挿入した横長のページ（${t2.slice(0, 20)}）`);
+  const last = await doc.getPage(100);
   const lv = last.getViewport({ scale: 1 });
   check(lv.width > lv.height, "最後のページ（横長の PDF から）は横長のまま");
   await doc.cleanup();
+
+  // 保存の中止：ページを増やして（約1600ページ）書き出しに時間がかかるようにし、途中で中止する
+  await page.getByTestId("thumb").first().click();
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Control+d");
+  }
+  await pageCount(1600);
+  let downloaded = false;
+  page.once("download", () => (downloaded = true));
+  await page.getByTestId("save").click();
+  await page.getByTestId("busy-cancel").click();
+  await page.getByText("中止しました").waitFor();
+  await shot("7-cancelled");
+  check(!downloaded && (await state()).dirty, "保存を途中で中止できる（ダウンロードされず、未保存のまま）");
 
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {

@@ -26,12 +26,62 @@ export type Dialog =
   | { kind: "resize" }
   | { kind: "blank" }
   | { kind: "password"; fileName: string; retry: boolean; resolve: (pw: string | null) => void }
-  | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void };
+  | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void }
+  | ({ kind: "files"; resolve: (r: FilesResult | null) => void } & FilesRequest);
+
+/** 開く・挿入するファイルの一覧（順番・ページ範囲・挿入位置を選んでもらう） */
+export interface FileItem {
+  key: string;
+  name: string;
+  kind: "pdf" | "image";
+  pageCount: number;
+}
+export interface FilesRequest {
+  mode: "open" | "insert";
+  items: FileItem[];
+  /** 挿入のとき：今の文書のページ数と、既定の挿入位置（0始まり、この位置の前に入る） */
+  docPages: number;
+  defaultAt: number;
+}
+export interface FilesResult {
+  /** 使うファイル（順番どおり）。pages は 0始まりのページ番号、null なら全ページ */
+  items: { key: string; pages: number[] | null }[];
+  at: number;
+}
 
 export interface Toast {
   id: number;
   kind: "info" | "error";
   text: string;
+}
+
+/** 時間のかかる処理の表示 */
+export interface Busy {
+  message: string;
+  /** 0〜1。分からなければ null（くるくる回る表示） */
+  progress: number | null;
+  /** 中止できる処理なら中止の関数 */
+  cancel: (() => void) | null;
+}
+
+/** 時間のかかる処理に渡す道具 */
+export interface BusyTask {
+  signal: AbortSignal;
+  /** 進み具合を知らせる */
+  progress(done: number, total: number): void;
+  /** 表示する文言を変える */
+  message(text: string): void;
+  /** 中止されていたら止める */
+  check(): void;
+  /** ここから先は中止できない（「中止」ボタンを消す） */
+  lock(): void;
+}
+
+export class CancelledError extends Error {
+  override name = "AbortError";
+  constructor() {
+    super("中止しました");
+  }
 }
 
 export interface OverlayRef {
@@ -61,7 +111,7 @@ export interface EditorState {
   /** 最後に保存（または開いた）時点の文書。現在と違えば未保存 */
   savedState: DocumentState | null;
 
-  busy: string | null;
+  busy: Busy | null;
   toasts: Toast[];
   dialog: Dialog | null;
   /** 画面のどこかから特定ページへスクロールさせる合図 */
@@ -165,12 +215,34 @@ export function dismissToast(id: number) {
   useEditor.setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
 }
 
-/** 時間のかかる処理の間「処理中」を出す。失敗したらエラーを表示 */
-export async function withBusy<T>(message: string, fn: () => Promise<T>): Promise<T | undefined> {
-  useEditor.setState({ busy: message });
+/**
+ * 時間のかかる処理の間「処理中」を出す。失敗したらエラーを表示する。
+ * cancellable なら「中止」ボタンを出し、押されたら task.signal に伝える（処理側で task.check() などで止める）。
+ */
+export async function withBusy<T>(
+  message: string,
+  fn: (task: BusyTask) => Promise<T>,
+  { cancellable = false }: { cancellable?: boolean } = {},
+): Promise<T | undefined> {
+  const ac = new AbortController();
+  const patch = (p: Partial<Busy>) => useEditor.setState((s) => (s.busy ? { busy: { ...s.busy, ...p } } : {}));
+  useEditor.setState({ busy: { message, progress: null, cancel: cancellable ? () => ac.abort() : null } });
+  const task: BusyTask = {
+    signal: ac.signal,
+    progress: (done, total) => patch({ progress: total > 0 ? Math.min(1, done / total) : null }),
+    message: (text) => patch({ message: text }),
+    lock: () => patch({ cancel: null, progress: null }),
+    check: () => {
+      if (ac.signal.aborted) throw new CancelledError();
+    },
+  };
   try {
-    return await fn();
+    return await fn(task);
   } catch (e) {
+    if (ac.signal.aborted) {
+      toast("中止しました");
+      return undefined;
+    }
     console.error(e);
     toast((e as Error).message || String(e), "error");
     return undefined;
@@ -193,6 +265,21 @@ export function askPassword(fileName: string, retry: boolean): Promise<string | 
         resolve: (pw) => {
           useEditor.setState({ dialog: null });
           resolve(pw);
+        },
+      },
+    }),
+  );
+}
+
+export function askFiles(req: FilesRequest): Promise<FilesResult | null> {
+  return new Promise((resolve) =>
+    useEditor.setState({
+      dialog: {
+        kind: "files",
+        ...req,
+        resolve: (r) => {
+          useEditor.setState({ dialog: null });
+          resolve(r);
         },
       },
     }),

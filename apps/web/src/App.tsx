@@ -32,7 +32,11 @@ function useShortcuts(setView: (v: "pages" | "grid") => void) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = useEditor.getState();
-      if (s.dialog || s.busy) return;
+      if (s.busy && !s.dialog) {
+        if (e.key === "Escape") s.busy.cancel?.();
+        return;
+      }
+      if (s.dialog) return;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       // 入力中でも効くもの
