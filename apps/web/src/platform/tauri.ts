@@ -1,0 +1,54 @@
+/**
+ * デスクトップ版（Tauri）。ネイティブのファイルダイアログで開き、選んだパスへ上書き保存する。
+ * ダイアログで選んだパスだけがファイルアクセスの許可範囲に入る（Tauri の権限設定）。
+ */
+import { mimeFromName } from "./files";
+import type { PickedFile, Platform } from "./index";
+
+const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+async function readPaths(paths: string[]): Promise<PickedFile[]> {
+  const { readFile } = await import("@tauri-apps/plugin-fs");
+  return Promise.all(
+    paths.map(async (path) => {
+      const name = baseName(path);
+      return { name, bytes: await readFile(path), mime: mimeFromName(name), target: { kind: "path" as const, path, name } };
+    }),
+  );
+}
+
+async function pick(filters: { name: string; extensions: string[] }[], multiple: boolean): Promise<string[]> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const result = await open({ multiple, directory: false, filters });
+  if (!result) return [];
+  return Array.isArray(result) ? result : [result];
+}
+
+export const tauriPlatform: Platform = {
+  isDesktop: true,
+  canOverwrite: true,
+
+  async pickPdfs(multiple) {
+    return readPaths(await pick([{ name: "PDF", extensions: ["pdf"] }], multiple));
+  },
+
+  async pickImages() {
+    const files = await readPaths(await pick([{ name: "画像", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] }], true));
+    return files.map((f) => ({ ...f, target: null }));
+  },
+
+  async saveAs(bytes, suggestedName) {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({ defaultPath: suggestedName, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+    if (!path) return null;
+    const target = { kind: "path" as const, path, name: baseName(path) };
+    await this.overwrite(bytes, target);
+    return target;
+  },
+
+  async overwrite(bytes, target) {
+    if (target.kind !== "path") throw new Error("この保存先には書き込めません");
+    const { writeFile } = await import("@tauri-apps/plugin-fs");
+    await writeFile(target.path, bytes);
+  },
+};

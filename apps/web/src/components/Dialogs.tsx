@@ -1,0 +1,379 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  formatPageRange,
+  mmToPt,
+  orient,
+  PAPER_SIZES,
+  pageGeometry,
+  parsePageRange,
+  ptToMm,
+  type Align,
+  type FitMode,
+  type PaperName,
+  type Size,
+} from "@pdf-forge/core";
+import { insertBlank, neighborSize, resizeEachOriented, resizeTargets, targetPageIds } from "../state/actions";
+import { getDoc, useEditor } from "../state/store";
+import { PageFrame } from "./PageFrame";
+
+function Modal({ title, children, onClose, footer, wide }: { title: string; children: ReactNode; onClose: () => void; footer: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    const first = ref.current?.querySelector<HTMLElement>("input, select, button");
+    first?.focus();
+    return () => prev?.focus?.();
+  }, []);
+  return (
+    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        ref={ref}
+        className={`modal ${wide ? "modal-wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Escape") onClose();
+        }}
+      >
+        <h2 className="modal-title">{title}</h2>
+        <div className="modal-body">{children}</div>
+        <div className="modal-footer">{footer}</div>
+      </div>
+    </div>
+  );
+}
+
+const close = () => useEditor.setState({ dialog: null });
+
+export function Dialogs() {
+  const dialog = useEditor((s) => s.dialog);
+  if (!dialog) return null;
+  switch (dialog.kind) {
+    case "resize":
+      return <ResizeDialog />;
+    case "blank":
+      return <BlankDialog />;
+    case "password":
+      return <PasswordDialog fileName={dialog.fileName} retry={dialog.retry} resolve={dialog.resolve} />;
+    case "confirm":
+      return (
+        <Modal
+          title={dialog.title}
+          onClose={() => dialog.resolve(false)}
+          footer={
+            <>
+              <button onClick={() => dialog.resolve(false)}>キャンセル</button>
+              <button className="primary danger" onClick={() => dialog.resolve(true)}>
+                {dialog.okLabel}
+              </button>
+            </>
+          }
+        >
+          <p>{dialog.message}</p>
+        </Modal>
+      );
+  }
+}
+
+function PasswordDialog({ fileName, retry, resolve }: { fileName: string; retry: boolean; resolve: (pw: string | null) => void }) {
+  const [pw, setPw] = useState("");
+  return (
+    <Modal
+      title="パスワードが必要です"
+      onClose={() => resolve(null)}
+      footer={
+        <>
+          <button onClick={() => resolve(null)}>キャンセル</button>
+          <button className="primary" onClick={() => resolve(pw)} disabled={!pw}>
+            開く
+          </button>
+        </>
+      }
+    >
+      <p>
+        「{fileName}」はパスワードで保護されています。
+        {retry && <strong className="error-text">パスワードが違います。</strong>}
+      </p>
+      <label className="field">
+        パスワード
+        <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && pw && resolve(pw)} autoComplete="off" />
+      </label>
+    </Modal>
+  );
+}
+
+type PaperChoice = PaperName | "custom";
+const PAPERS = Object.keys(PAPER_SIZES) as PaperName[];
+
+function BlankDialog() {
+  const near = useMemo(neighborSize, []);
+  const [choice, setChoice] = useState<"near" | PaperName>("near");
+  const [orientation, setOrientation] = useState<"portrait" | "landscape">("portrait");
+  const size: Size = choice === "near" ? near : orient(PAPER_SIZES[choice], orientation);
+  return (
+    <Modal
+      title="空白ページを挿入"
+      onClose={close}
+      footer={
+        <>
+          <button onClick={close}>キャンセル</button>
+          <button
+            className="primary"
+            onClick={() => {
+              insertBlank(size);
+              close();
+            }}
+          >
+            挿入
+          </button>
+        </>
+      }
+    >
+      <p className="hint">選択中のページの後ろに入ります。</p>
+      <label className="field">
+        用紙サイズ
+        <select value={choice} onChange={(e) => setChoice(e.target.value as typeof choice)}>
+          <option value="near">前のページと同じ（{Math.round(ptToMm(near.width))}×{Math.round(ptToMm(near.height))} mm）</option>
+          {PAPERS.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+      </label>
+      {choice !== "near" && (
+        <div className="field-row" role="radiogroup" aria-label="向き">
+          <label>
+            <input type="radio" checked={orientation === "portrait"} onChange={() => setOrientation("portrait")} /> 縦
+          </label>
+          <label>
+            <input type="radio" checked={orientation === "landscape"} onChange={() => setOrientation("landscape")} /> 横
+          </label>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+const ALIGN_NAMES = [
+  ["左上", "上", "右上"],
+  ["左", "中央", "右"],
+  ["左下", "下", "右下"],
+];
+
+function ResizeDialog() {
+  const pageCount = getDoc().pages.length;
+  const initialTargets = useMemo(() => {
+    const ids = new Set(targetPageIds());
+    return getDoc()
+      .pages.map((p, i) => (ids.has(p.id) ? i : -1))
+      .filter((i) => i >= 0);
+  }, []);
+  const [scope, setScope] = useState<"selected" | "all" | "range">(initialTargets.length && initialTargets.length < pageCount ? "selected" : "all");
+  const [rangeText, setRangeText] = useState(formatPageRange(initialTargets));
+  const [paper, setPaper] = useState<PaperChoice>("A4");
+  const [customW, setCustomW] = useState(210);
+  const [customH, setCustomH] = useState(297);
+  const [orientation, setOrientation] = useState<"auto" | "portrait" | "landscape">("auto");
+  const [mode, setMode] = useState<FitMode>("fit");
+  const [margin, setMargin] = useState({ top: 0, right: 0, bottom: 0, left: 0 });
+  const [align, setAlign] = useState<Align>({ x: 0.5, y: 0.5 });
+
+  let indices: number[] = [];
+  let rangeError = "";
+  try {
+    indices =
+      scope === "all"
+        ? Array.from({ length: pageCount }, (_, i) => i)
+        : scope === "selected"
+          ? initialTargets
+          : parsePageRange(rangeText, pageCount);
+  } catch (e) {
+    rangeError = (e as Error).message;
+  }
+  const pages = getDoc().pages;
+  const ids = indices.map((i) => pages[i].id);
+  const base: Size = paper === "custom" ? { width: mmToPt(customW), height: mmToPt(customH) } : PAPER_SIZES[paper];
+  const margins = { top: mmToPt(margin.top), right: mmToPt(margin.right), bottom: mmToPt(margin.bottom), left: mmToPt(margin.left) };
+
+  const previewPage = pages[indices[0]];
+  const previewSize = previewPage
+    ? orientation === "auto"
+      ? orient(base, pageGeometry({ ...previewPage, resize: null }).size.width > pageGeometry({ ...previewPage, resize: null }).size.height ? "landscape" : "portrait")
+      : orient(base, orientation)
+    : base;
+  const spec = { mode, margins, align };
+  const preview = previewPage && { ...previewPage, resize: { ...previewSize, ...spec } };
+  const pk = preview ? 180 / Math.max(previewSize.width, previewSize.height) : 1;
+
+  const apply = () => {
+    if (!ids.length) return;
+    if (orientation === "auto") resizeEachOriented(ids, base, spec);
+    else resizeTargets(ids, { ...orient(base, orientation), ...spec });
+    close();
+  };
+
+  return (
+    <Modal
+      wide
+      title="ページサイズの変更"
+      onClose={close}
+      footer={
+        <>
+          <button
+            onClick={() => {
+              resizeTargets(ids, null);
+              close();
+            }}
+            disabled={!ids.length}
+            title="対象ページのサイズ変更を取り消して元のサイズに戻します"
+          >
+            元のサイズに戻す
+          </button>
+          <span className="spacer" />
+          <button onClick={close}>キャンセル</button>
+          <button className="primary" onClick={apply} disabled={!ids.length || !!rangeError}>
+            {ids.length}ページに適用
+          </button>
+        </>
+      }
+    >
+      <div className="resize-layout">
+        <div className="resize-form">
+          <fieldset>
+            <legend>対象</legend>
+            <label>
+              <input type="radio" checked={scope === "all"} onChange={() => setScope("all")} /> すべてのページ（{pageCount}）
+            </label>
+            <label>
+              <input type="radio" checked={scope === "selected"} disabled={!initialTargets.length} onChange={() => setScope("selected")} /> 選択中のページ（{initialTargets.length}）
+            </label>
+            <label className="inline">
+              <input type="radio" checked={scope === "range"} onChange={() => setScope("range")} /> 範囲
+              <input
+                type="text"
+                value={rangeText}
+                placeholder="例：1-3, 5"
+                onFocus={() => setScope("range")}
+                onChange={(e) => setRangeText(e.target.value)}
+                aria-label="ページ範囲"
+                aria-invalid={!!rangeError}
+              />
+            </label>
+            {rangeError && <p className="error-text">{rangeError}</p>}
+          </fieldset>
+
+          <fieldset>
+            <legend>用紙</legend>
+            <label className="field">
+              サイズ
+              <select value={paper} onChange={(e) => setPaper(e.target.value as PaperChoice)}>
+                {PAPERS.map((p) => (
+                  <option key={p} value={p}>
+                    {p}（{Math.round(ptToMm(PAPER_SIZES[p].width))}×{Math.round(ptToMm(PAPER_SIZES[p].height))} mm）
+                  </option>
+                ))}
+                <option value="custom">カスタム</option>
+              </select>
+            </label>
+            {paper === "custom" && (
+              <div className="field-row">
+                <label className="field">
+                  幅（mm）
+                  <input type="number" min={10} max={5000} value={customW} onChange={(e) => setCustomW(Number(e.target.value))} />
+                </label>
+                <label className="field">
+                  高さ（mm）
+                  <input type="number" min={10} max={5000} value={customH} onChange={(e) => setCustomH(Number(e.target.value))} />
+                </label>
+              </div>
+            )}
+            <div className="field-row" role="radiogroup" aria-label="向き">
+              <label>
+                <input type="radio" checked={orientation === "auto"} onChange={() => setOrientation("auto")} /> 元のページに合わせる
+              </label>
+              <label>
+                <input type="radio" checked={orientation === "portrait"} onChange={() => setOrientation("portrait")} /> 縦
+              </label>
+              <label>
+                <input type="radio" checked={orientation === "landscape"} onChange={() => setOrientation("landscape")} /> 横
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>中身の扱い</legend>
+            <label>
+              <input type="radio" checked={mode === "fit"} onChange={() => setMode("fit")} /> 縦横比を保って収める
+            </label>
+            <label>
+              <input type="radio" checked={mode === "stretch"} onChange={() => setMode("stretch")} /> 用紙いっぱいに引き伸ばす
+            </label>
+            <label>
+              <input type="radio" checked={mode === "none"} onChange={() => setMode("none")} /> 拡大縮小しない（はみ出した部分は切れる）
+            </label>
+            <div className="align-row">
+              <span className={mode === "stretch" ? "muted" : undefined}>配置</span>
+              <div className="align-grid" role="radiogroup" aria-label="配置">
+                {([0, 0.5, 1] as const).flatMap((y, row) =>
+                  ([0, 0.5, 1] as const).map((x, col) => {
+                    const on = align.x === x && align.y === y;
+                    const name = ALIGN_NAMES[row][col];
+                    return (
+                      <button
+                        key={`${x}-${y}`}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        aria-label={name}
+                        title={name}
+                        className={`align-cell ${on ? "is-on" : ""}`}
+                        disabled={mode === "stretch"}
+                        onClick={() => setAlign({ x, y })}
+                      />
+                    );
+                  }),
+                )}
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>余白（mm）</legend>
+            <div className="field-row margins">
+              {(["top", "bottom", "left", "right"] as const).map((side) => (
+                <label key={side} className="field">
+                  {{ top: "上", bottom: "下", left: "左", right: "右" }[side]}
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    value={margin[side]}
+                    onChange={(e) => setMargin({ ...margin, [side]: Math.max(0, Number(e.target.value)) })}
+                  />
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        </div>
+
+        <div className="resize-preview" aria-label="プレビュー">
+          {preview ? (
+            <>
+              <div className="resize-preview-box">
+                <PageFrame page={preview} pxPerPt={pk} className="with-margin-guide" />
+              </div>
+              <p className="hint">
+                {Math.round(ptToMm(previewSize.width))}×{Math.round(ptToMm(previewSize.height))} mm（{indices[0] + 1}ページ目）
+              </p>
+            </>
+          ) : (
+            <p className="hint">対象のページがありません</p>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}

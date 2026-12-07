@@ -1,94 +1,218 @@
-import { useEffect, useRef, useState } from "react";
-import * as Comlink from "comlink";
-import type { Thumb, WorkerApi } from "./worker";
+import { useEffect, useState } from "react";
+import { pageGeometry } from "@pdf-forge/core";
+import { Dialogs } from "./components/Dialogs";
+import { PageList } from "./components/PageList";
+import { Busy, Home, PropertiesPanel, Sidebar, StatusBar, Toasts } from "./components/Panels";
+import { Toolbar } from "./components/Toolbar";
+import { Viewer, zoomStep } from "./components/Viewer";
+import { readDroppedFiles } from "./platform";
+import {
+  clearSelection,
+  deleteOverlay,
+  deleteSelected,
+  duplicateSelected,
+  insertFiles,
+  moveActive,
+  openAsNew,
+  openWithDialog,
+  rotateSelected,
+  save,
+  saveAs,
+  selectAll,
+  shiftSelected,
+} from "./state/actions";
+import { getDoc, redo, undo, useDoc, useEditor, useIsDirty } from "./state/store";
 
-const worker = Comlink.wrap<WorkerApi>(new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }));
+function isTyping(e: KeyboardEvent) {
+  const t = e.target as HTMLElement | null;
+  return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+}
 
-function ThumbCanvas({ thumb }: { thumb: Thumb }) {
-  const ref = useRef<HTMLCanvasElement>(null);
+function useShortcuts(setView: (v: "pages" | "grid") => void) {
   useEffect(() => {
-    ref.current?.getContext("2d")?.drawImage(thumb.bitmap, 0, 0);
-  }, [thumb]);
-  return <canvas ref={ref} width={thumb.width} height={thumb.height} style={{ border: "1px solid #ccc", display: "block" }} />;
+    const onKey = (e: KeyboardEvent) => {
+      const s = useEditor.getState();
+      if (s.dialog || s.busy) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      // 入力中でも効くもの
+      if (mod && key === "s") {
+        e.preventDefault();
+        void (e.shiftKey ? saveAs() : save());
+        return;
+      }
+      if (mod && key === "o") {
+        e.preventDefault();
+        void openWithDialog();
+        return;
+      }
+      if (isTyping(e)) return;
+      const hasDoc = getDoc().pages.length > 0;
+      if (mod && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (mod && key === "y") {
+        e.preventDefault();
+        redo();
+      } else if (mod && key === "a" && hasDoc) {
+        e.preventDefault();
+        selectAll();
+      } else if (mod && key === "d" && hasDoc) {
+        e.preventDefault();
+        duplicateSelected();
+      } else if (mod && e.key === "]" && hasDoc) {
+        e.preventDefault();
+        rotateSelected(90);
+      } else if (mod && e.key === "[" && hasDoc) {
+        e.preventDefault();
+        rotateSelected(270);
+      } else if (mod && (e.key === "+" || e.key === "=" || e.key === ";")) {
+        e.preventDefault();
+        useEditor.setState({ zoom: zoomStep(s.zoom, 1) });
+      } else if (mod && e.key === "-") {
+        e.preventDefault();
+        useEditor.setState({ zoom: zoomStep(s.zoom, -1) });
+      } else if ((e.key === "Delete" || e.key === "Backspace") && hasDoc) {
+        e.preventDefault();
+        if (s.selectedOverlay) deleteOverlay(s.selectedOverlay.pageId, s.selectedOverlay.overlayId);
+        else deleteSelected();
+      } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowLeft") && hasDoc) {
+        e.preventDefault();
+        shiftSelected(-1);
+      } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowRight") && hasDoc) {
+        e.preventDefault();
+        shiftSelected(1);
+      } else if ((e.key === "ArrowUp" || e.key === "ArrowLeft" || e.key === "PageUp") && hasDoc) {
+        e.preventDefault();
+        moveActive(-1, e.shiftKey);
+      } else if ((e.key === "ArrowDown" || e.key === "ArrowRight" || e.key === "PageDown") && hasDoc) {
+        e.preventDefault();
+        moveActive(1, e.shiftKey);
+      } else if (e.key === "Escape") {
+        useEditor.setState({ tool: "select" });
+        clearSelection();
+      } else if (key === "t" && !mod && hasDoc) {
+        useEditor.setState({ tool: s.tool === "text" ? "select" : "text" });
+      } else if (key === "g" && !mod && hasDoc) {
+        setView(document.querySelector(".page-list-grid") ? "pages" : "grid");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setView]);
+}
+
+/** OS からのファイルのドラッグ＆ドロップ */
+function useFileDrop() {
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    let depth = 0;
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+    const enter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      depth++;
+      setOver(true);
+    };
+    const leave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (!depth) setOver(false);
+    };
+    const overFn = (e: DragEvent) => {
+      if (hasFiles(e)) e.preventDefault();
+    };
+    const drop = async (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setOver(false);
+      const files = await readDroppedFiles(e.dataTransfer!.files);
+      if (!getDoc().pages.length) await openAsNew(files);
+      else await insertFiles(files);
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("dragover", overFn);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("dragover", overFn);
+      window.removeEventListener("drop", drop);
+    };
+  }, []);
+  return over;
 }
 
 export function App() {
-  const [status, setStatus] = useState("PDFium を読み込み中…");
-  const [thumbs, setThumbs] = useState<Thumb[]>([]);
-  const [log, setLog] = useState<string[]>([]);
-
-  const note = (s: string) => setLog((l) => [...l, s]);
+  const doc = useDoc();
+  const [view, setView] = useState<"pages" | "grid">("pages");
+  const dirty = useIsDirty();
+  const fileName = useEditor((s) => s.fileName);
+  const hasDoc = doc.pages.length > 0;
+  const dropping = useFileDrop();
+  useShortcuts(setView);
 
   useEffect(() => {
-    worker.init().then((ms) => {
-      setStatus("準備完了");
-      note(`PDFium 初期化 ${Math.round(ms)}ms`);
+    document.title = `${dirty ? "● " : ""}${fileName ? `${fileName} - ` : ""}pdf-forge`;
+  }, [dirty, fileName]);
+
+  // 未保存のまま閉じようとしたら確認（ブラウザ）
+  useEffect(() => {
+    const fn = (e: BeforeUnloadEvent) => {
+      if (dirty) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", fn);
+    return () => window.removeEventListener("beforeunload", fn);
+  }, [dirty]);
+
+  // 開いた直後は幅に合わせる（大きすぎる場合は 150% まで）
+  const session = useEditor((s) => s.session);
+  useEffect(() => {
+    if (!session) return;
+    requestAnimationFrame(() => {
+      const el = document.querySelector(".viewer");
+      const pages = getDoc().pages.slice(0, 5);
+      if (!el || !pages.length) return;
+      const widest = Math.max(...pages.map((p) => pageGeometry(p).size.width));
+      useEditor.setState({ zoom: Math.min(1.5, Math.max(0.25, (el.clientWidth - 64) / (widest * (96 / 72)))) });
     });
-  }, []);
-
-  async function refresh(label: string, t0: number) {
-    const t = await worker.thumbnails(0.2);
-    setThumbs(t);
-    note(`${label}: ${t.length}ページ / ${Math.round(performance.now() - t0)}ms`);
-    setStatus(`${t.length}ページ`);
-  }
-
-  async function onFiles(files: FileList | null) {
-    if (!files?.length) return;
-    const t0 = performance.now();
-    const buffers = await Promise.all([...files].map((f) => f.arrayBuffer()));
-    await worker.append(Comlink.transfer(buffers, buffers));
-    await refresh(`読み込み・結合＋サムネイル（${files.length}ファイル）`, t0);
-  }
-
-  async function run(label: string, fn: () => Promise<unknown>) {
-    const t0 = performance.now();
-    await fn();
-    await refresh(label, t0);
-  }
-
-  async function download() {
-    const t0 = performance.now();
-    const bytes = await worker.save();
-    note(`保存 ${(bytes.byteLength / 1024).toFixed(0)}KB / ${Math.round(performance.now() - t0)}ms`);
-    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "pdf-forge-output.pdf";
-    a.click();
-    URL.revokeObjectURL(url);
-  }
+  }, [session]);
 
   return (
-    <main style={{ fontFamily: "system-ui, sans-serif", padding: 16 }}>
-      <h1 style={{ fontSize: 20 }}>pdf-forge 技術検証</h1>
-      <p data-testid="status">{status}</p>
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-        <input data-testid="file" type="file" accept="application/pdf" multiple onChange={(e) => onFiles(e.target.files)} />
-        <button disabled={!thumbs.length} onClick={() => run("先頭ページを削除", () => worker.deletePage(0))}>
-          先頭ページを削除
-        </button>
-        <button disabled={!thumbs.length} onClick={() => run("全ページを A4 に変更", () => worker.resizeAllToA4())}>
-          全ページを A4 に
-        </button>
-        <button disabled={!thumbs.length} onClick={download}>
-          保存
-        </button>
-        <button onClick={() => worker.reset().then(() => (setThumbs([]), setStatus("準備完了")))}>クリア</button>
+    <div className="app">
+      <Toolbar view={view} setView={setView} />
+      <div className="workspace">
+        {hasDoc ? (
+          <>
+            {view === "pages" && <Sidebar />}
+            <main className="main" aria-label={view === "pages" ? "本文" : "ページ整理"}>
+              {view === "pages" ? (
+                <Viewer />
+              ) : (
+                <div className="grid-view">
+                  <PageList variant="grid" />
+                </div>
+              )}
+            </main>
+            {view === "pages" && <PropertiesPanel />}
+          </>
+        ) : (
+          <main className="main">
+            <Home />
+          </main>
+        )}
       </div>
-      <ul data-testid="log" style={{ fontSize: 13, color: "#444" }}>
-        {log.map((l, i) => (
-          <li key={i}>{l}</li>
-        ))}
-      </ul>
-      <div data-testid="thumbs" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-        {thumbs.map((t) => (
-          <figure key={`${t.index}-${t.width}x${t.height}`} style={{ margin: 0, textAlign: "center", fontSize: 11 }}>
-            <ThumbCanvas thumb={t} />
-            {t.index + 1}
-          </figure>
-        ))}
-      </div>
-    </main>
+      <StatusBar />
+      {dropping && (
+        <div className="drop-overlay">
+          <div>{hasDoc ? "ドロップしたファイルを、選択中のページの後ろに追加します" : "ドロップしたファイルを開きます"}</div>
+        </div>
+      )}
+      <Dialogs />
+      <Busy />
+      <Toasts />
+    </div>
   );
 }

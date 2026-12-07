@@ -1,0 +1,200 @@
+import { useState } from "react";
+import { formatPageRange, pageGeometry, parsePageRange, ptToMm } from "@pdf-forge/core";
+import { deleteOverlay, imagesToPdfWithDialog, openWithDialog, patchOverlay, selectByIndices } from "../state/actions";
+import { dismissToast, getDoc, useDoc, useEditor, useIsDirty } from "../state/store";
+import { PageList } from "./PageList";
+
+export function Sidebar() {
+  const doc = useDoc();
+  const selection = useEditor((s) => s.selection);
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+  const indices = doc.pages.map((p, i) => (selection.includes(p.id) ? i : -1)).filter((i) => i >= 0);
+
+  const apply = () => {
+    try {
+      selectByIndices(parsePageRange(text, getDoc().pages.length));
+      setError("");
+      setText("");
+      // 選択後は Delete などのショートカットがすぐ効くように入力欄から離れる
+      (document.activeElement as HTMLElement | null)?.blur();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  return (
+    <aside className="sidebar" aria-label="ページ一覧">
+      <div className="sidebar-head">
+        <form
+          className="range-select"
+          onSubmit={(e) => {
+            e.preventDefault();
+            apply();
+          }}
+        >
+          <input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={indices.length ? formatPageRange(indices) : "例：1-3, 5"}
+            aria-label="ページ範囲で選択"
+            aria-invalid={!!error}
+            data-testid="range-input"
+          />
+          <button type="submit">選択</button>
+        </form>
+        {error && <p className="error-text small">{error}</p>}
+      </div>
+      <div className="sidebar-list">
+        <PageList variant="sidebar" />
+      </div>
+    </aside>
+  );
+}
+
+export function PropertiesPanel() {
+  const doc = useDoc();
+  const selectedOverlay = useEditor((s) => s.selectedOverlay);
+  const selection = useEditor((s) => s.selection);
+  const activePageId = useEditor((s) => s.activePageId);
+
+  const page = selectedOverlay ? doc.pages.find((p) => p.id === selectedOverlay.pageId) : null;
+  const overlay = page?.overlays.find((o) => o.id === selectedOverlay!.overlayId);
+
+  if (page && overlay) {
+    return (
+      <aside className="props" aria-label="プロパティ">
+        <h3>{overlay.type === "text" ? "テキスト" : "画像"}</h3>
+        {overlay.type === "text" ? (
+          <>
+            <label className="field">
+              文字サイズ（pt）
+              <input
+                type="number"
+                min={4}
+                max={200}
+                step={1}
+                value={Math.round(overlay.fontSize * 10) / 10}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (v >= 1) patchOverlay(page.id, overlay.id, { fontSize: v });
+                }}
+                data-testid="font-size"
+              />
+            </label>
+            <label className="field">
+              色
+              <input type="color" value={overlay.color} onChange={(e) => patchOverlay(page.id, overlay.id, { color: e.target.value })} />
+            </label>
+            <button onClick={() => useEditor.setState({ editingOverlay: { pageId: page.id, overlayId: overlay.id } })}>文字を編集</button>
+          </>
+        ) : (
+          <p className="hint">
+            {Math.round(ptToMm(overlay.width))}×{Math.round(ptToMm(overlay.height))} mm
+            <br />
+            右下の角をドラッグして大きさを変えられます。
+          </p>
+        )}
+        <button className="danger" onClick={() => deleteOverlay(page.id, overlay.id)}>
+          削除
+        </button>
+      </aside>
+    );
+  }
+
+  const active = doc.pages.find((p) => p.id === activePageId);
+  if (!active) return <aside className="props" aria-label="プロパティ" />;
+  const g = pageGeometry(active);
+  const index = doc.pages.indexOf(active);
+  return (
+    <aside className="props" aria-label="プロパティ">
+      <h3>{selection.length > 1 ? `${selection.length}ページを選択中` : `${index + 1}ページ目`}</h3>
+      <dl className="page-info">
+        <dt>サイズ</dt>
+        <dd>
+          {Math.round(ptToMm(g.size.width))}×{Math.round(ptToMm(g.size.height))} mm
+        </dd>
+        <dt>回転</dt>
+        <dd>{active.rotation}°</dd>
+        <dt>サイズ変更</dt>
+        <dd>{active.resize ? { fit: "縦横比を保つ", stretch: "引き伸ばし", none: "拡大縮小なし" }[active.resize.mode] : "なし"}</dd>
+        <dt>書き込み</dt>
+        <dd>{active.overlays.length}件</dd>
+      </dl>
+      <p className="hint">
+        サムネイルは Ctrl＋クリックで複数選択、Shift＋クリックで範囲選択。ドラッグで並べ替えられます。
+      </p>
+    </aside>
+  );
+}
+
+export function StatusBar() {
+  const doc = useDoc();
+  const fileName = useEditor((s) => s.fileName);
+  const selection = useEditor((s) => s.selection.length);
+  const dirty = useIsDirty();
+  return (
+    <footer className="statusbar">
+      <span data-testid="file-name">
+        {fileName || "無題"}
+        {dirty && <span className="dirty" title="保存していない変更があります"> ●</span>}
+      </span>
+      <span data-testid="page-count">{doc.pages.length}ページ</span>
+      {selection > 0 && <span>{selection}ページ選択中</span>}
+    </footer>
+  );
+}
+
+export function Home() {
+  return (
+    <div className="home">
+      <div className="home-inner">
+        <h1>pdf-forge</h1>
+        <p className="home-lead">PDFの結合・ページの削除や並べ替え・サイズ変更・書き込みを、手元だけで行えます。ファイルは外部に送信されません。</p>
+        <div className="home-actions">
+          <button className="primary big" onClick={openWithDialog} data-testid="home-open">
+            PDFを開く
+          </button>
+          <button className="big" onClick={openWithDialog}>
+            複数のPDFを結合
+            <small>開くときに複数選ぶと、順番につながります</small>
+          </button>
+          <button className="big" onClick={imagesToPdfWithDialog}>
+            画像からPDFを作成
+            <small>JPEG・PNG などを1枚1ページに</small>
+          </button>
+        </div>
+        <p className="home-drop">ここに PDF や画像をドラッグ＆ドロップしても開けます</p>
+      </div>
+    </div>
+  );
+}
+
+export function Toasts() {
+  const toasts = useEditor((s) => s.toasts);
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast toast-${t.kind}`} role={t.kind === "error" ? "alert" : undefined}>
+          <span>{t.text}</span>
+          <button className="toast-close" onClick={() => dismissToast(t.id)} aria-label="閉じる">
+            ×
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function Busy() {
+  const busy = useEditor((s) => s.busy);
+  if (!busy) return null;
+  return (
+    <div className="busy" role="alert" aria-busy="true">
+      <div className="busy-box">
+        <div className="spinner" aria-hidden />
+        {busy}
+      </div>
+    </div>
+  );
+}

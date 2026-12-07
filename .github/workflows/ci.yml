@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   spike-linux:
-    name: 技術検証（Linux / Node + Chromium）
+    name: Linux（テスト + Chromium で画面確認）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,21 +28,25 @@ jobs:
       - run: pip install reportlab pillow
       - run: python spike/fixtures/generate.py
       - run: npx tsc -p .
+      - run: npx tsc -p apps/web --noEmit
+      - run: pnpm test
       - run: pnpm spike
       - run: pnpm --filter @pdf-forge/web build
-      - name: ブラウザで動作確認
+      - name: 編集画面の通し確認（Chromium）
         run: |
           npm i -g playwright
           npx playwright install --with-deps chromium
-          NODE_PATH=$(npm root -g) node spike/browser-check.mjs
+          NODE_PATH=$(npm root -g) node e2e/editor-check.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: spike-out-linux
-          path: spike/out
+          name: out-linux
+          path: |
+            spike/out
+            e2e/out
 
   desktop-windows:
-    name: 技術検証（Windows / Tauri + WebView2）
+    name: Windows（テスト + Edge で画面確認 + Tauri ビルド）
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,13 +65,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pip install reportlab pillow
       - run: python spike/fixtures/generate.py
+      - run: pnpm test
       - run: pnpm spike
-      - name: Web 版を Edge（WebView2 と同じエンジン）で動作確認
+      - name: 編集画面の通し確認（Edge = WebView2 と同じエンジン）
         shell: bash
         run: |
           pnpm --filter @pdf-forge/web build
           npm i -g playwright
-          BROWSER_CHANNEL=msedge NODE_PATH=$(npm root -g) node spike/browser-check.mjs
+          BROWSER_CHANNEL=msedge NODE_PATH=$(npm root -g) node e2e/editor-check.mjs
       - name: デスクトップ版（Tauri）をビルド
         run: pnpm --filter @pdf-forge/desktop build
       - name: 起動確認（10秒間クラッシュせずに動くか）
@@ -86,5 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: spike-out-windows
-          path: spike/out
+          name: out-windows
+          path: |
+            spike/out
+            e2e/out

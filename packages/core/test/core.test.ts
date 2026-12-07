@@ -1,0 +1,237 @@
+import { describe, expect, it } from "vitest";
+import {
+  amend,
+  apply,
+  blankPage,
+  chain,
+  commit,
+  createHistory,
+  deletePages,
+  discard,
+  displayRotation,
+  duplicatePages,
+  formatPageRange,
+  imagePage,
+  insertPages,
+  invert,
+  movePages,
+  PAPER_SIZES,
+  pageGeometry,
+  pagesFromSource,
+  parsePageRange,
+  redo,
+  resizePages,
+  rotatePages,
+  scale,
+  translate,
+  undo,
+  type DocumentState,
+  type SourceInfo,
+} from "../src";
+
+const A4 = PAPER_SIZES.A4;
+const LETTER = PAPER_SIZES.Letter;
+
+const source: SourceInfo = {
+  id: "s1",
+  name: "a.pdf",
+  pageCount: 4,
+  pages: [{ size: A4 }, { size: A4 }, { size: { width: 842, height: 595 } }, { size: LETTER }],
+};
+
+const doc = (): DocumentState => ({ pages: pagesFromSource(source) });
+const order = (s: DocumentState) => s.pages.map((p) => (p.content.kind === "pdf" ? p.content.index : "B"));
+
+describe("ページ操作", () => {
+  it("挿入・削除", () => {
+    let s = doc();
+    s = insertPages(s, 1, [blankPage(A4)]);
+    expect(order(s)).toEqual([0, "B", 1, 2, 3]);
+    s = deletePages(s, [s.pages[0].id, s.pages[4].id]);
+    expect(order(s)).toEqual(["B", 1, 2]);
+  });
+
+  it("移動（複数ページをまとめて、順番を保って）", () => {
+    const s = doc();
+    const [p0, p1, p2, p3] = s.pages.map((p) => p.id);
+    expect(order(movePages(s, [p3, p0], p2))).toEqual([1, 0, 3, 2]);
+    expect(order(movePages(s, [p0, p1], null))).toEqual([2, 3, 0, 1]);
+    // 自分自身の前へは移動しない
+    expect(movePages(s, [p1], p1)).toBe(s);
+  });
+
+  it("複製は直後に入り、新しい id になる", () => {
+    const s = doc();
+    const { state, newIds } = duplicatePages(s, [s.pages[1].id]);
+    expect(order(state)).toEqual([0, 1, 1, 2, 3]);
+    expect(newIds).toHaveLength(1);
+    expect(state.pages[2].id).toBe(newIds[0]);
+    expect(state.pages[2].id).not.toBe(state.pages[1].id);
+  });
+
+  it("回転するとページの表示サイズが入れ替わり、オーバーレイも一緒に動く", () => {
+    let s = doc();
+    const id = s.pages[0].id;
+    s = {
+      pages: s.pages.map((p, i) =>
+        i === 0
+          ? { ...p, overlays: [{ id: "o", type: "text", x: 10, y: 20, width: 100, height: 30, text: "あ", fontSize: 12, color: "#000000" }] }
+          : p,
+      ),
+    };
+    const r = rotatePages(s, [id], 90);
+    expect(r.pages[0].rotation).toBe(90);
+    expect(pageGeometry(r.pages[0]).size).toEqual({ width: A4.height, height: A4.width });
+    // 中心 (60, 35) → (H - 35, 60)
+    const o = r.pages[0].overlays[0];
+    expect(o.x + o.width / 2).toBeCloseTo(A4.height - 35);
+    expect(o.y + o.height / 2).toBeCloseTo(60);
+    // 4回まわすと元に戻る
+    const back = rotatePages(rotatePages(rotatePages(r, [id], 90), [id], 90), [id], 90);
+    expect(back.pages[0].rotation).toBe(0);
+    expect(back.pages[0].overlays[0].x).toBeCloseTo(10);
+    expect(back.pages[0].overlays[0].y).toBeCloseTo(20);
+  });
+});
+
+describe("ページサイズ変更", () => {
+  it("縦横比を保って収める：横向き A4 → 縦 A4 は中央に縮小", () => {
+    const s = doc();
+    const r = resizePages(s, [s.pages[2].id], { ...A4, mode: "fit", margins: { top: 0, right: 0, bottom: 0, left: 0 } });
+    const g = pageGeometry(r.pages[2]);
+    expect(g.size).toEqual(A4);
+    expect(g.scaleX).toBeCloseTo(A4.width / 842);
+    expect(g.offsetX).toBeCloseTo(0);
+    expect(g.offsetY).toBeCloseTo((A4.height - 595 * g.scaleY) / 2);
+  });
+
+  it("引き伸ばし・拡大縮小なし・余白", () => {
+    const p = pagesFromSource(source, [3])[0];
+    const stretch = pageGeometry({ ...p, resize: { ...A4, mode: "stretch", margins: { top: 0, right: 0, bottom: 0, left: 0 } } });
+    expect(stretch.scaleX).toBeCloseTo(A4.width / LETTER.width);
+    expect(stretch.scaleY).toBeCloseTo(A4.height / LETTER.height);
+    const none = pageGeometry({ ...p, resize: { ...A4, mode: "none", margins: { top: 0, right: 0, bottom: 0, left: 0 } } });
+    expect(none.scaleX).toBe(1);
+    expect(none.offsetX).toBeCloseTo((A4.width - LETTER.width) / 2);
+    const margin = pageGeometry({ ...p, resize: { ...A4, mode: "fit", margins: { top: 20, right: 30, bottom: 20, left: 30 } } });
+    expect(margin.offsetX).toBeGreaterThanOrEqual(30 - 1e-9);
+    expect(margin.offsetX + LETTER.width * margin.scaleX).toBeLessThanOrEqual(A4.width - 30 + 1e-9);
+  });
+
+  it("寄せ方：拡大縮小なしで左上・右下に置ける", () => {
+    const p = pagesFromSource(source, [3])[0];
+    const base = { ...A4, mode: "none" as const, margins: { top: 10, right: 10, bottom: 10, left: 10 } };
+    const tl = pageGeometry({ ...p, resize: { ...base, align: { x: 0, y: 0 } } });
+    expect(tl.offsetX).toBeCloseTo(10);
+    expect(tl.offsetY).toBeCloseTo(10);
+    const br = pageGeometry({ ...p, resize: { ...base, align: { x: 1, y: 1 } } });
+    expect(br.offsetX).toBeCloseTo(A4.width - 10 - LETTER.width);
+    expect(br.offsetY).toBeCloseTo(A4.height - 10 - LETTER.height);
+  });
+
+  it("サイズ変更済みのページを回転：90° は用紙・余白・寄せ方が一緒に回り、180° は用紙の縦横が変わらない", () => {
+    const s = doc();
+    const id = s.pages[0].id;
+    const margins = { top: 10, right: 20, bottom: 30, left: 40 };
+    const r = resizePages(s, [id], { ...LETTER, mode: "none", margins, align: { x: 0, y: 0 } });
+    const before = pageGeometry(r.pages[0]);
+
+    const r90 = rotatePages(r, [id], 90).pages[0];
+    expect(r90.resize).toMatchObject({ width: LETTER.height, height: LETTER.width, align: { x: 1, y: 0 } });
+    expect(r90.resize!.margins).toEqual({ top: 40, right: 10, bottom: 20, left: 30 });
+
+    const r180 = rotatePages(r, [id], 180).pages[0];
+    expect(r180.resize).toMatchObject({ width: LETTER.width, height: LETTER.height, align: { x: 1, y: 1 } });
+    // 中身は用紙の中で点対称の位置に来る
+    const g = pageGeometry(r180);
+    expect(g.offsetX + g.content.width).toBeCloseTo(LETTER.width - before.offsetX);
+    expect(g.offsetY + g.content.height).toBeCloseTo(LETTER.height - before.offsetY);
+  });
+
+  it("オーバーレイは中身と一緒に移動・拡大縮小する", () => {
+    const p = { ...pagesFromSource(source, [2])[0] };
+    p.overlays = [{ id: "o", type: "text", x: 0, y: 0, width: 842, height: 595, text: "x", fontSize: 20, color: "#000000" }];
+    const r = resizePages({ pages: [p] }, [p.id], { ...A4, mode: "fit", margins: { top: 0, right: 0, bottom: 0, left: 0 } });
+    const g = pageGeometry(r.pages[0]);
+    const o = r.pages[0].overlays[0];
+    expect(o.x).toBeCloseTo(g.offsetX);
+    expect(o.y).toBeCloseTo(g.offsetY);
+    expect(o.width).toBeCloseTo(842 * g.scaleX);
+    expect(o.type === "text" && o.fontSize).toBeCloseTo(20 * g.scaleX);
+  });
+});
+
+describe("画像ページ", () => {
+  it("画像は余白を残して中央に収まる", () => {
+    const p = imagePage("img", { width: 1000, height: 500 }, A4, 20);
+    const o = p.overlays[0];
+    expect(o.width).toBeCloseTo(A4.width - 40);
+    expect(o.x).toBeCloseTo(20);
+    expect(o.y + o.height / 2).toBeCloseTo(A4.height / 2);
+  });
+});
+
+describe("取り消し・やり直し", () => {
+  it("commit / undo / redo", () => {
+    let h = createHistory(doc());
+    const first = h.present;
+    h = commit(h, deletePages(h.present, [h.present.pages[0].id]));
+    expect(h.present.pages).toHaveLength(3);
+    h = undo(h);
+    expect(h.present).toBe(first);
+    h = redo(h);
+    expect(h.present.pages).toHaveLength(3);
+    // 新しい操作でやり直し履歴は消える
+    h = undo(h);
+    h = commit(h, insertPages(h.present, 0, [blankPage(A4)]));
+    expect(h.future).toHaveLength(0);
+  });
+
+  it("amend は直前の操作に含め、discard は直前の操作を消す", () => {
+    let h = createHistory(doc());
+    const first = h.present;
+    h = commit(h, insertPages(h.present, 0, [blankPage(A4)]));
+    h = amend(h, deletePages(h.present, [h.present.pages[1].id]));
+    expect(h.past).toHaveLength(1);
+    expect(h.present.pages).toHaveLength(4);
+    expect(undo(h).present).toBe(first);
+    h = discard(h);
+    expect(h.present).toBe(first);
+    expect(h.past).toHaveLength(0);
+    expect(h.future).toHaveLength(0);
+  });
+});
+
+describe("ページ範囲", () => {
+  it("読み取り", () => {
+    expect(parsePageRange("1-3, 5", 10)).toEqual([0, 1, 2, 4]);
+    expect(parsePageRange("８-", 10)).toEqual([7, 8, 9]);
+    expect(parsePageRange("-2、4〜5", 10)).toEqual([0, 1, 3, 4]);
+    expect(() => parsePageRange("0", 10)).toThrow();
+    expect(() => parsePageRange("3-1", 10)).toThrow();
+    expect(() => parsePageRange("11", 10)).toThrow();
+    expect(() => parsePageRange("a", 10)).toThrow();
+  });
+  it("書き出し", () => {
+    expect(formatPageRange([0, 1, 2, 4, 7, 8])).toBe("1-3, 5, 8-9");
+  });
+});
+
+describe("行列", () => {
+  it("回転の表示変換は四隅を正しく移す", () => {
+    const w = 100;
+    const h = 200;
+    // 90° 回すと表示は 200×100。元の左下 (0,0) は表示の左上 (0, w)
+    expect(apply(displayRotation(90, w, h), 0, 0)).toEqual([0, w]);
+    expect(apply(displayRotation(90, w, h), 0, h)).toEqual([h, w]);
+    expect(apply(displayRotation(180, w, h), 0, 0)).toEqual([w, h]);
+    expect(apply(displayRotation(270, w, h), 0, 0)).toEqual([h, 0]);
+  });
+  it("逆行列と合成", () => {
+    const m = chain(scale(2, 3), translate(5, 7), displayRotation(90, 10, 20));
+    const [x, y] = apply(m, 3, 4);
+    const [bx, by] = apply(invert(m), x, y);
+    expect(bx).toBeCloseTo(3);
+    expect(by).toBeCloseTo(4);
+  });
+});

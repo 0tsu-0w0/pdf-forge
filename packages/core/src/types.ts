@@ -1,0 +1,125 @@
+/**
+ * 文書モデル。PDFライブラリには依存しない。
+ *
+ * 編集中の文書は「ページ参照の配列」で表す。元のPDFは書き換えず、
+ * 保存時にこの配列に従って新しいPDFを組み立てる（packages/engine の exportDocument）。
+ *
+ * 単位はすべて pt（1/72 インチ）。座標は「表示されている向きのページ」の左上を原点、下向きを +y とする。
+ */
+
+/** 時計回りの回転角 */
+export type Rotation = 0 | 90 | 180 | 270;
+
+export interface Size {
+  width: number;
+  height: number;
+}
+
+export interface Margins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/** ページサイズ変更時の中身の扱い */
+export type FitMode =
+  /** 縦横比を保って収める */
+  | "fit"
+  /** 縦横比を無視して引き伸ばす */
+  | "stretch"
+  /** 拡大縮小しない（中央に置く。はみ出しは切れる） */
+  | "none";
+
+/** 用紙の中での寄せ方（0 = 左・上、0.5 = 中央、1 = 右・下） */
+export type AlignValue = 0 | 0.5 | 1;
+export interface Align {
+  x: AlignValue;
+  y: AlignValue;
+}
+
+export interface ResizeSpec {
+  /** 新しい用紙サイズ（表示される向き） */
+  width: number;
+  height: number;
+  mode: FitMode;
+  margins: Margins;
+  /** 中身の寄せ方。省略時は中央 */
+  align?: Align;
+}
+
+/** 開いたPDFのページ */
+export interface PdfContent {
+  kind: "pdf";
+  sourceId: string;
+  /** 元PDFでのページ番号（0始まり） */
+  index: number;
+  /** 元PDFでの表示サイズ（元PDFの /Rotate を反映済み） */
+  size: Size;
+}
+
+/** 空白ページ */
+export interface BlankContent {
+  kind: "blank";
+  size: Size;
+}
+
+export type PageContent = PdfContent | BlankContent;
+
+export interface TextOverlay {
+  id: string;
+  type: "text";
+  /** 文字枠の左上 */
+  x: number;
+  y: number;
+  /** 文字枠の大きさ（画面で測った値。回転・サイズ変更時の位置計算に使う） */
+  width: number;
+  height: number;
+  text: string;
+  fontSize: number;
+  /** #rrggbb */
+  color: string;
+}
+
+export interface ImageOverlay {
+  id: string;
+  type: "image";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  imageId: string;
+}
+
+export type Overlay = TextOverlay | ImageOverlay;
+
+export interface PageRef {
+  /** 文書内で一意。複製すると新しい id になる */
+  id: string;
+  content: PageContent;
+  /** 追加の回転（元PDFの /Rotate に上乗せ） */
+  rotation: Rotation;
+  /** ページサイズ変更。null なら元のサイズ */
+  resize: ResizeSpec | null;
+  /** 追加したテキスト・画像 */
+  overlays: Overlay[];
+}
+
+export interface DocumentState {
+  pages: PageRef[];
+}
+
+/** 開いた元ファイルの情報（取り消しの対象外。開いている間は不変） */
+export interface SourceInfo {
+  id: string;
+  name: string;
+  pageCount: number;
+  pages: { size: Size }[];
+}
+
+/** 追加した画像の情報（取り消しの対象外） */
+export interface ImageInfo {
+  id: string;
+  width: number;
+  height: number;
+}
