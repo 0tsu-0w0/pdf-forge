@@ -4,6 +4,8 @@
   "type": "module",
   "packageManager": "pnpm@10.28.0",
   "scripts": {
+    "test": "vitest run",
+    "e2e": "node e2e/editor-check.mjs",
     "spike": "tsx spike/run-all.ts"
   },
   "devDependencies": {

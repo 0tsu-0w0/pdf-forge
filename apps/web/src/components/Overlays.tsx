@@ -3,10 +3,18 @@
  * ドラッグ中は画面だけ動かし、離したときに1回だけ履歴に積む。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { TEXT_FONT_FAMILY, TEXT_LINE_HEIGHT, type ImageOverlay, type Overlay, type PageRef, type TextOverlay } from "@pdf-forge/core";
+import {
+  TEXT_FONT_FAMILY,
+  TEXT_LINE_HEIGHT,
+  updateOverlay,
+  type ImageOverlay,
+  type Overlay,
+  type PageRef,
+  type TextOverlay,
+} from "@pdf-forge/core";
 import { imageUrl } from "../lib/image-urls";
 import { deleteOverlay, patchOverlay } from "../state/actions";
-import { useEditor } from "../state/store";
+import { amend, discardLast, useEditor } from "../state/store";
 
 type Box = { x: number; y: number; width: number; height: number };
 
@@ -128,7 +136,14 @@ function TextItem({
     el?.select();
     return () => {
       const text = draftRef.current;
-      if (!text.trim()) deleteOverlay(page.id, o.id);
+      // 置いたばかりの枠なら、入力した文字は「テキストを追加」と同じ1回の操作として扱う
+      const prev = useEditor.getState().history.past.at(-1);
+      const justAdded =
+        o.text === "" && !!prev && !prev.pages.some((p) => p.id === page.id && p.overlays.some((x) => x.id === o.id));
+      if (justAdded) {
+        if (!text.trim()) discardLast();
+        else amend((d) => updateOverlay(d, page.id, o.id, { text }));
+      } else if (!text.trim()) deleteOverlay(page.id, o.id);
       else if (text !== o.text) patchOverlay(page.id, o.id, { text });
     };
     // 編集の開始・終了のときだけ動かす

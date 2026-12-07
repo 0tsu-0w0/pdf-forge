@@ -9,6 +9,8 @@ import {
   ZERO_MARGINS,
 } from "./geometry";
 import type {
+  Align,
+  AlignValue,
   DocumentState,
   ImageOverlay,
   Overlay,
@@ -105,7 +107,14 @@ export function rotatePages(state: DocumentState, ids: Iterable<string>, delta: 
     const next: PageRef = { ...p, rotation: addRotation(p.rotation, delta) };
     if (p.resize) {
       // サイズ変更済みのページは用紙ごと回す
-      next.resize = { ...p.resize, width: p.resize.height, height: p.resize.width, margins: rotateMargins(p.resize, delta) };
+      const swap = delta !== 180;
+      next.resize = {
+        ...p.resize,
+        width: swap ? p.resize.height : p.resize.width,
+        height: swap ? p.resize.width : p.resize.height,
+        margins: rotateMargins(p.resize, delta),
+        ...(p.resize.align && { align: rotateAlign(p.resize.align, delta) }),
+      };
     }
     next.overlays = p.overlays.map((o) => {
       const [cx, cy] = rotatePoint(o.x + o.width / 2, o.y + o.height / 2, delta, before.size.width, before.size.height);
@@ -126,6 +135,21 @@ function rotateMargins(r: ResizeSpec, delta: Rotation) {
       return { top: right, right: bottom, bottom: left, left: top };
     default:
       return { ...r.margins };
+  }
+}
+
+/** 寄せ方も用紙と一緒に回す（例：右回転で「左上」は「右上」になる） */
+function rotateAlign(a: Align, delta: Rotation): Align {
+  const flip = (v: AlignValue) => (1 - v) as AlignValue;
+  switch (delta) {
+    case 90:
+      return { x: flip(a.y), y: a.x };
+    case 180:
+      return { x: flip(a.x), y: flip(a.y) };
+    case 270:
+      return { x: a.y, y: flip(a.x) };
+    default:
+      return a;
   }
 }
 

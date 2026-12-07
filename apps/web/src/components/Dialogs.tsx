@@ -7,6 +7,7 @@ import {
   pageGeometry,
   parsePageRange,
   ptToMm,
+  type Align,
   type FitMode,
   type PaperName,
   type Size,
@@ -156,6 +157,12 @@ function BlankDialog() {
   );
 }
 
+const ALIGN_NAMES = [
+  ["左上", "上", "右上"],
+  ["左", "中央", "右"],
+  ["左下", "下", "右下"],
+];
+
 function ResizeDialog() {
   const pageCount = getDoc().pages.length;
   const initialTargets = useMemo(() => {
@@ -172,6 +179,7 @@ function ResizeDialog() {
   const [orientation, setOrientation] = useState<"auto" | "portrait" | "landscape">("auto");
   const [mode, setMode] = useState<FitMode>("fit");
   const [margin, setMargin] = useState({ top: 0, right: 0, bottom: 0, left: 0 });
+  const [align, setAlign] = useState<Align>({ x: 0.5, y: 0.5 });
 
   let indices: number[] = [];
   let rangeError = "";
@@ -196,13 +204,14 @@ function ResizeDialog() {
       ? orient(base, pageGeometry({ ...previewPage, resize: null }).size.width > pageGeometry({ ...previewPage, resize: null }).size.height ? "landscape" : "portrait")
       : orient(base, orientation)
     : base;
-  const preview = previewPage && { ...previewPage, resize: { ...previewSize, mode, margins } };
+  const spec = { mode, margins, align };
+  const preview = previewPage && { ...previewPage, resize: { ...previewSize, ...spec } };
   const pk = preview ? 180 / Math.max(previewSize.width, previewSize.height) : 1;
 
   const apply = () => {
     if (!ids.length) return;
-    if (orientation === "auto") resizeEachOriented(ids, base, { mode, margins });
-    else resizeTargets(ids, { ...orient(base, orientation), mode, margins });
+    if (orientation === "auto") resizeEachOriented(ids, base, spec);
+    else resizeTargets(ids, { ...orient(base, orientation), ...spec });
     close();
   };
 
@@ -303,8 +312,32 @@ function ResizeDialog() {
               <input type="radio" checked={mode === "stretch"} onChange={() => setMode("stretch")} /> 用紙いっぱいに引き伸ばす
             </label>
             <label>
-              <input type="radio" checked={mode === "none"} onChange={() => setMode("none")} /> 拡大縮小しない（中央に置く）
+              <input type="radio" checked={mode === "none"} onChange={() => setMode("none")} /> 拡大縮小しない（はみ出した部分は切れる）
             </label>
+            <div className="align-row">
+              <span className={mode === "stretch" ? "muted" : undefined}>配置</span>
+              <div className="align-grid" role="radiogroup" aria-label="配置">
+                {([0, 0.5, 1] as const).flatMap((y, row) =>
+                  ([0, 0.5, 1] as const).map((x, col) => {
+                    const on = align.x === x && align.y === y;
+                    const name = ALIGN_NAMES[row][col];
+                    return (
+                      <button
+                        key={`${x}-${y}`}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        aria-label={name}
+                        title={name}
+                        className={`align-cell ${on ? "is-on" : ""}`}
+                        disabled={mode === "stretch"}
+                        onClick={() => setAlign({ x, y })}
+                      />
+                    );
+                  }),
+                )}
+              </div>
+            </div>
           </fieldset>
 
           <fieldset>

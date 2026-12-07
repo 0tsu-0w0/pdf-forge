@@ -10,5 +10,8 @@
   "dependencies": {
     "@embedpdf/pdfium": "2.15.1",
     "@pdf-forge/core": "workspace:*"
+  },
+  "scripts": {
+    "test": "vitest run"
   }
 }

@@ -67,8 +67,8 @@ export function pageGeometry(page: Pick<PageRef, "content" | "rotation" | "resiz
     content,
     scaleX: sx,
     scaleY: sy,
-    offsetX: m.left + (availW - content.width * sx) / 2,
-    offsetY: m.top + (availH - content.height * sy) / 2,
+    offsetX: m.left + (availW - content.width * sx) * (r.align?.x ?? 0.5),
+    offsetY: m.top + (availH - content.height * sy) * (r.align?.y ?? 0.5),
   };
 }
 

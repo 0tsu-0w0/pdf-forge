@@ -1,7 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "メインウィンドウの権限（技術検証では最小限）",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "メインウィンドウの権限。ファイルの読み書きは、ダイアログで選ばれたファイルに限られる",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-title",
+    "core:window:allow-destroy",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "fs:allow-read-file",
+    "fs:allow-write-file"
+  ]
 }

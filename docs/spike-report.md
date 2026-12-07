@@ -94,5 +94,5 @@ pnpm install
 python3 spike/fixtures/generate.py   # reportlab と pillow が必要
 pnpm spike                           # 結果は spike/out/results.json
 pnpm --filter @pdf-forge/web build
-node spike/browser-check.mjs         # playwright が必要
+node spike/browser-check.mjs         # playwright が必要（※MVP で e2e/editor-check.mjs に置き換え済み）
 ```

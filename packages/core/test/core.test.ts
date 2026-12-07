@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  amend,
   apply,
   blankPage,
   chain,
   commit,
   createHistory,
   deletePages,
+  discard,
   displayRotation,
   duplicatePages,
   formatPageRange,
@@ -116,6 +118,36 @@ describe("ページサイズ変更", () => {
     expect(margin.offsetX + LETTER.width * margin.scaleX).toBeLessThanOrEqual(A4.width - 30 + 1e-9);
   });
 
+  it("寄せ方：拡大縮小なしで左上・右下に置ける", () => {
+    const p = pagesFromSource(source, [3])[0];
+    const base = { ...A4, mode: "none" as const, margins: { top: 10, right: 10, bottom: 10, left: 10 } };
+    const tl = pageGeometry({ ...p, resize: { ...base, align: { x: 0, y: 0 } } });
+    expect(tl.offsetX).toBeCloseTo(10);
+    expect(tl.offsetY).toBeCloseTo(10);
+    const br = pageGeometry({ ...p, resize: { ...base, align: { x: 1, y: 1 } } });
+    expect(br.offsetX).toBeCloseTo(A4.width - 10 - LETTER.width);
+    expect(br.offsetY).toBeCloseTo(A4.height - 10 - LETTER.height);
+  });
+
+  it("サイズ変更済みのページを回転：90° は用紙・余白・寄せ方が一緒に回り、180° は用紙の縦横が変わらない", () => {
+    const s = doc();
+    const id = s.pages[0].id;
+    const margins = { top: 10, right: 20, bottom: 30, left: 40 };
+    const r = resizePages(s, [id], { ...LETTER, mode: "none", margins, align: { x: 0, y: 0 } });
+    const before = pageGeometry(r.pages[0]);
+
+    const r90 = rotatePages(r, [id], 90).pages[0];
+    expect(r90.resize).toMatchObject({ width: LETTER.height, height: LETTER.width, align: { x: 1, y: 0 } });
+    expect(r90.resize!.margins).toEqual({ top: 40, right: 10, bottom: 20, left: 30 });
+
+    const r180 = rotatePages(r, [id], 180).pages[0];
+    expect(r180.resize).toMatchObject({ width: LETTER.width, height: LETTER.height, align: { x: 1, y: 1 } });
+    // 中身は用紙の中で点対称の位置に来る
+    const g = pageGeometry(r180);
+    expect(g.offsetX + g.content.width).toBeCloseTo(LETTER.width - before.offsetX);
+    expect(g.offsetY + g.content.height).toBeCloseTo(LETTER.height - before.offsetY);
+  });
+
   it("オーバーレイは中身と一緒に移動・拡大縮小する", () => {
     const p = { ...pagesFromSource(source, [2])[0] };
     p.overlays = [{ id: "o", type: "text", x: 0, y: 0, width: 842, height: 595, text: "x", fontSize: 20, color: "#000000" }];
@@ -152,6 +184,20 @@ describe("取り消し・やり直し", () => {
     // 新しい操作でやり直し履歴は消える
     h = undo(h);
     h = commit(h, insertPages(h.present, 0, [blankPage(A4)]));
+    expect(h.future).toHaveLength(0);
+  });
+
+  it("amend は直前の操作に含め、discard は直前の操作を消す", () => {
+    let h = createHistory(doc());
+    const first = h.present;
+    h = commit(h, insertPages(h.present, 0, [blankPage(A4)]));
+    h = amend(h, deletePages(h.present, [h.present.pages[1].id]));
+    expect(h.past).toHaveLength(1);
+    expect(h.present.pages).toHaveLength(4);
+    expect(undo(h).present).toBe(first);
+    h = discard(h);
+    expect(h.present).toBe(first);
+    expect(h.past).toHaveLength(0);
     expect(h.future).toHaveLength(0);
   });
 });

@@ -31,12 +31,21 @@ export type FitMode =
   /** 拡大縮小しない（中央に置く。はみ出しは切れる） */
   | "none";
 
+/** 用紙の中での寄せ方（0 = 左・上、0.5 = 中央、1 = 右・下） */
+export type AlignValue = 0 | 0.5 | 1;
+export interface Align {
+  x: AlignValue;
+  y: AlignValue;
+}
+
 export interface ResizeSpec {
   /** 新しい用紙サイズ（表示される向き） */
   width: number;
   height: number;
   mode: FitMode;
   margins: Margins;
+  /** 中身の寄せ方。省略時は中央 */
+  align?: Align;
 }
 
 /** 開いたPDFのページ */

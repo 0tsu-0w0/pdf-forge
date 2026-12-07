@@ -654,3 +654,34 @@ button.big small {
     animation: none;
   }
 }
+
+/* ---- サイズ変更：配置 ---- */
+.align-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+.align-row .muted {
+  color: var(--muted);
+}
+.align-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 20px);
+  gap: 3px;
+}
+.align-cell {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--panel);
+}
+.align-cell.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.align-cell:disabled {
+  opacity: 0.4;
+}

@@ -4,3 +4,4 @@ spike/out/
 spike/fixtures/*.pdf
 target/
 apps/desktop/src-tauri/gen/
+e2e/out/

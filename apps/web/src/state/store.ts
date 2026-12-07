@@ -4,6 +4,8 @@
  */
 import { create } from "zustand";
 import {
+  amend as amendHistory,
+  discard as discardHistory,
   canRedo,
   canUndo,
   commit as commitHistory,
@@ -118,6 +120,23 @@ export function commit(fn: (doc: DocumentState) => DocumentState, extra?: Partia
     if (next === s.history.present) return {};
     const merged = { ...s, ...extra };
     return { history: commitHistory(s.history, next), ...extra, ...reconcile(merged, next) };
+  });
+}
+
+/** 文書を変更するが、履歴は増やさず直前の変更に含める */
+export function amend(fn: (doc: DocumentState) => DocumentState) {
+  useEditor.setState((s) => {
+    const next = fn(s.history.present);
+    if (next === s.history.present) return {};
+    return { history: amendHistory(s.history, next), ...reconcile(s, next) };
+  });
+}
+
+/** 直前の変更を取り消し、やり直しの対象にも残さない */
+export function discardLast() {
+  useEditor.setState((s) => {
+    const history = discardHistory(s.history);
+    return { history, ...reconcile(s, history.present) };
   });
 }
 
