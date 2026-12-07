@@ -1,0 +1,196 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { beforeAll, describe, expect, it } from "vitest";
+import { PNG } from "pngjs";
+import {
+  blankPage,
+  duplicatePages,
+  insertPages,
+  movePages,
+  newId,
+  PAPER_SIZES,
+  pageGeometry,
+  pagesFromSource,
+  resizePages,
+  rotatePages,
+  type DocumentState,
+  type PageRef,
+  type SourceInfo,
+} from "@pdf-forge/core";
+import { exportDocument, FontSubsetter, PasswordError, PdfiumEngine, type ExportImage } from "../src";
+
+const require = createRequire(import.meta.url);
+const A4 = PAPER_SIZES.A4;
+const LETTER = PAPER_SIZES.Letter;
+
+let engine: PdfiumEngine;
+let subsetter: FontSubsetter;
+let fontBytes: Uint8Array;
+let red: ExportImage;
+
+/** 各ページに「<label>-<n>」と書いたテスト用PDF */
+function makePdf(label: string, sizes: { width: number; height: number }[], rotations: (0 | 1 | 2 | 3)[] = []): Uint8Array {
+  const doc = engine.createEmpty();
+  const font = doc.loadFont(subsetter.subset(fontBytes, `${label}-0123456789`));
+  sizes.forEach((s, i) => {
+    doc.insertBlankPage(i, s);
+    doc.editPage(i, (e) => e.addText(font, `${label}-${i + 1}`, 24, [1, 0, 0, 1, 40, s.height - 60], [0, 0, 0]));
+    if (rotations[i]) doc.setRotation(i, rotations[i]);
+  });
+  const bytes = doc.save();
+  doc.close();
+  return bytes;
+}
+
+function sourceInfo(id: string, bytes: Uint8Array): SourceInfo {
+  const doc = engine.open(bytes);
+  const pages = Array.from({ length: doc.pageCount }, (_, i) => ({ size: doc.pageSize(i) }));
+  doc.close();
+  return { id, name: `${id}.pdf`, pageCount: pages.length, pages };
+}
+
+function redPng(): Uint8Array {
+  const png = new PNG({ width: 4, height: 4 });
+  for (let i = 0; i < 16; i++) png.data.set([255, 0, 0, 255], i * 4);
+  return new Uint8Array(PNG.sync.write(png));
+}
+
+/** 表示座標 (x, y)（pt、左上原点）の画素の色 */
+function pixelAt(doc: ReturnType<PdfiumEngine["open"]>, index: number, x: number, y: number) {
+  const { width, rgba } = doc.render(index, 1);
+  const i = (Math.round(y) * width + Math.round(x)) * 4;
+  return [rgba[i], rgba[i + 1], rgba[i + 2]];
+}
+
+beforeAll(async () => {
+  engine = await PdfiumEngine.create(readFileSync(require.resolve("@embedpdf/pdfium/pdfium.wasm")));
+  subsetter = await FontSubsetter.create(readFileSync(require.resolve("harfbuzzjs/dist/harfbuzz-subset.wasm")));
+  fontBytes = new Uint8Array(
+    readFileSync(require.resolve("@expo-google-fonts/noto-sans-jp/400Regular/NotoSansJP_400Regular.ttf")),
+  );
+  red = { bytes: redPng(), kind: "png" };
+});
+
+describe("exportDocument", () => {
+  it("並べ替え・削除・空白挿入・複製・他ファイルの結合", () => {
+    const a = makePdf("A", [A4, A4, A4]);
+    const b = makePdf("B", [LETTER]);
+    const sa = sourceInfo("a", a);
+    const sb = sourceInfo("b", b);
+    let s: DocumentState = { pages: [...pagesFromSource(sa), ...pagesFromSource(sb)] };
+    const [a1, a2, a3, b1] = s.pages.map((p) => p.id);
+    s = movePages(s, [b1], a1); // B-1, A-1, A-2, A-3
+    s = { pages: s.pages.filter((p) => p.id !== a2) }; // B-1, A-1, A-3
+    s = insertPages(s, 2, [blankPage(A4)]); // B-1, A-1, 空白, A-3
+    s = duplicatePages(s, [a3]).state; // B-1, A-1, 空白, A-3, A-3
+
+    const bytes = exportDocument(engine, s, new Map([["a", { bytes: a }], ["b", { bytes: b }]]), new Map());
+    const doc = engine.open(bytes);
+    const texts = Array.from({ length: doc.pageCount }, (_, i) => doc.extractText(i).trim());
+    expect(texts).toEqual(["B-1", "A-1", "", "A-3", "A-3"]);
+    expect(doc.pageSize(0).width).toBeCloseTo(LETTER.width, 0);
+    doc.close();
+  });
+
+  // 元ページの /Rotate（0 と 90）× 追加の回転 × サイズ変更の有無の、すべての組み合わせで
+  // 「画面で置いた位置」に画像が出ることを画素で確かめる
+  const cases: { srcRot: 0 | 1; extra: 0 | 90 | 180 | 270; resize: boolean }[] = [];
+  for (const srcRot of [0, 1] as const)
+    for (const extra of [0, 90, 180, 270] as const) for (const resize of [false, true]) cases.push({ srcRot, extra, resize });
+
+  it.each(cases)("オーバーレイの位置：元の回転 $srcRot×90° / 追加 $extra° / サイズ変更 $resize", ({ srcRot, extra, resize }) => {
+    const src = makePdf("R", [{ width: 400, height: 300 }], [srcRot]);
+    const info = sourceInfo("r", src);
+    let s: DocumentState = { pages: pagesFromSource(info) };
+    const id = s.pages[0].id;
+    if (extra) s = rotatePages(s, [id], extra);
+    if (resize) s = resizePages(s, [id], { ...A4, mode: "fit", margins: { top: 10, right: 10, bottom: 10, left: 10 } });
+
+    const g = pageGeometry(s.pages[0]);
+    const box = { x: 50, y: 60, width: 40, height: 30 };
+    const page: PageRef = {
+      ...s.pages[0],
+      overlays: [{ id: newId("o"), type: "image", imageId: "red", ...box }],
+    };
+    const bytes = exportDocument(engine, { pages: [page] }, new Map([["r", { bytes: src }]]), new Map([["red", red]]));
+
+    const doc = engine.open(bytes);
+    const size = doc.pageSize(0);
+    expect(size.width).toBeCloseTo(g.size.width, 0);
+    expect(size.height).toBeCloseTo(g.size.height, 0);
+    // 枠の中は赤、枠の少し外は赤でない
+    expect(pixelAt(doc, 0, box.x + box.width / 2, box.y + box.height / 2)).toEqual([255, 0, 0]);
+    expect(pixelAt(doc, 0, box.x + 3, box.y + 3)).toEqual([255, 0, 0]);
+    expect(pixelAt(doc, 0, box.x + box.width + 6, box.y + box.height / 2)).not.toEqual([255, 0, 0]);
+    expect(pixelAt(doc, 0, box.x + box.width / 2, box.y - 6)).not.toEqual([255, 0, 0]);
+    // 元の文字も残っている
+    expect(doc.extractText(0)).toContain("R-1");
+    doc.close();
+  });
+
+  it("サイズ変更：縦横比を保って中央に配置される", () => {
+    const src = makePdf("L", [{ width: 842, height: 595 }]);
+    const info = sourceInfo("l", src);
+    let s: DocumentState = { pages: pagesFromSource(info) };
+    s = resizePages(s, [s.pages[0].id], { ...A4, mode: "fit", margins: { top: 0, right: 0, bottom: 0, left: 0 } });
+    const g = pageGeometry(s.pages[0]);
+    const bytes = exportDocument(engine, s, new Map([["l", { bytes: src }]]), new Map());
+    const doc = engine.open(bytes);
+    expect(doc.pageSize(0).width).toBeCloseTo(A4.width, 0);
+    // 中身の上と下は白い余白
+    expect(pixelAt(doc, 0, A4.width / 2, g.offsetY / 2)).toEqual([255, 255, 255]);
+    expect(doc.extractText(0)).toContain("L-1");
+    doc.close();
+  });
+
+  it("日本語テキストのオーバーレイ（複数行・色）", () => {
+    const page = blankPage(A4);
+    page.overlays.push({
+      id: "t",
+      type: "text",
+      x: 100,
+      y: 100,
+      width: 300,
+      height: 60,
+      text: "承認済み\n2026年12月7日",
+      fontSize: 20,
+      color: "#cc0000",
+    });
+    const bytes = exportDocument(engine, { pages: [page] }, new Map(), new Map(), {
+      font: { bytes: fontBytes, subsetter },
+      title: "テスト",
+    });
+    expect(bytes.byteLength).toBeLessThan(60_000); // サブセット化されている
+    const doc = engine.open(bytes);
+    const text = doc.extractText(0);
+    expect(text).toContain("承認済み");
+    expect(text).toContain("2026年12月7日");
+    doc.close();
+  });
+
+  it("テキストがあるのにフォントがなければエラー", () => {
+    const page = blankPage(A4);
+    page.overlays.push({ id: "t", type: "text", x: 0, y: 0, width: 10, height: 10, text: "あ", fontSize: 10, color: "#000000" });
+    expect(() => exportDocument(engine, { pages: [page] }, new Map(), new Map())).toThrow();
+  });
+
+  it("パスワード付きPDFは PasswordError、正しいパスワードで書き出せる", () => {
+    const plain = makePdf("P", [A4]);
+    const doc = engine.open(plain);
+    doc.setEncryption("secret", "owner");
+    const encrypted = doc.save();
+    doc.close();
+    expect(() => engine.open(encrypted)).toThrow(PasswordError);
+    expect(() => engine.open(encrypted, "wrong")).toThrow(PasswordError);
+    const info = (() => {
+      const d = engine.open(encrypted, "secret");
+      const r = { id: "p", name: "p.pdf", pageCount: 1, pages: [{ size: d.pageSize(0) }] };
+      d.close();
+      return r;
+    })();
+    const out = exportDocument(engine, { pages: pagesFromSource(info) }, new Map([["p", { bytes: encrypted, password: "secret" }]]), new Map());
+    const re = engine.open(out); // 書き出したものはパスワードなしで開ける
+    expect(re.extractText(0)).toContain("P-1");
+    re.close();
+  });
+});

@@ -1,9 +1,9 @@
 /**
- * PDFium (WASM) の薄いラッパー（技術検証用）。
+ * PDFium (WASM) の薄いラッパー。
  *
  * - `@embedpdf/pdfium`（MIT）が提供する PDFium の WASM ビルドを使う。
- * - ここでは C API をほぼそのまま包むだけにして、どの操作が実現できるかを確認する。
- *   本実装では文書モデル（packages/core）からこのエンジンを呼ぶ形に整理し直す。
+ * - C API のポインタ・メモリ管理をここに閉じ込め、上位（core・UI）には出さない。
+ * - 文書モデルから PDF を組み立てる処理は export.ts にある。
  */
 import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
 
@@ -11,16 +11,34 @@ import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
 const FONT_TRUETYPE = 2;
 /** FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER（RGBA 順で出力） */
 const RENDER_FLAGS = 0x01 | 0x10;
+/** FPDF_ERR_PASSWORD */
+const ERR_PASSWORD = 4;
+/** FLAT_PRINT（印刷用の見た目で注釈を焼き込む） */
+const FLAT_PRINT = 1;
 
 export type PageSize = { width: number; height: number };
 
-export type FitMode =
-  /** 縦横比を保って収める（余白は中央寄せ） */
-  | "fit"
-  /** 縦横比を無視して引き伸ばす */
-  | "stretch"
-  /** 拡大縮小せずに中央へ置く */
-  | "none";
+/** PDF の行列 [a, b, c, d, e, f] */
+export type PdfMatrix = readonly [number, number, number, number, number, number];
+
+export type FitMode = "fit" | "stretch" | "none";
+
+export interface PageInfo {
+  /** 表示サイズ（/Rotate を反映済み） */
+  width: number;
+  height: number;
+  /** /Rotate（時計回り、度） */
+  rotation: 0 | 90 | 180 | 270;
+  mediaBox: { left: number; bottom: number; right: number; top: number };
+}
+
+/** パスワードが必要、または違う */
+export class PasswordError extends Error {
+  constructor() {
+    super("このPDFはパスワードで保護されています");
+    this.name = "PasswordError";
+  }
+}
 
 export class PdfiumEngine {
   private constructor(private readonly m: WrappedPdfiumModule) {}
@@ -36,7 +54,7 @@ export class PdfiumEngine {
   }
 
   private copyIn(bytes: Uint8Array): number {
-    const ptr = this.m.pdfium.wasmExports.malloc(bytes.byteLength);
+    const ptr = this.m.pdfium.wasmExports.malloc(Math.max(1, bytes.byteLength));
     this.heap.set(bytes, ptr);
     return ptr;
   }
@@ -52,13 +70,17 @@ export class PdfiumEngine {
     return ptr;
   }
 
+  /**
+   * PDF を開く。パスワードが必要（または違う）ときは PasswordError を投げる。
+   */
   open(bytes: Uint8Array, password = ""): PdfDocument {
     const ptr = this.copyIn(bytes);
     const doc = this.m.FPDF_LoadMemDocument(ptr, bytes.byteLength, password);
     if (!doc) {
       const err = this.m.FPDF_GetLastError();
       this.free(ptr);
-      throw new Error(`PDFの読み込みに失敗しました (FPDF_GetLastError=${err})`);
+      if (err === ERR_PASSWORD) throw new PasswordError();
+      throw new Error(`PDFを読み込めませんでした（壊れているか、PDFではない可能性があります。コード ${err}）`);
     }
     return new PdfDocument(this, this.m, doc, ptr);
   }
@@ -75,12 +97,24 @@ export class PdfiumEngine {
     utf16: (s: string) => this.utf16(s),
     heap: () => this.heap,
     heapF32: () => (this.m.pdfium as unknown as { HEAPF32: Float32Array }).HEAPF32,
+    malloc: (n: number) => this.m.pdfium.wasmExports.malloc(n),
   };
+}
+
+/** 1ページへの書き込み（終わったら GenerateContent してから閉じる） */
+export interface PageEditor {
+  /** テキストを1行置く。matrix はテキストの原点（ベースライン左端）→ページ座標 */
+  addText(font: number, text: string, fontSize: number, matrix: PdfMatrix, rgb: [number, number, number]): void;
+  /** 画像を置く。matrix は単位正方形（0〜1）→ページ座標 */
+  addImage(bytes: Uint8Array, kind: "png" | "jpeg", matrix: PdfMatrix): void;
+  /** 別文書のページをフォームXObjectとして描く。matrix は元ページの座標→このページの座標 */
+  drawPage(src: PdfDocument, srcIndex: number, matrix: PdfMatrix): void;
 }
 
 export class PdfDocument {
   /** 埋め込んだフォントのバイト列は保存まで解放できないので保持する */
   private readonly retained: number[] = [];
+  private closed = false;
 
   constructor(
     private readonly engine: PdfiumEngine,
@@ -93,18 +127,9 @@ export class PdfDocument {
     return this.m.FPDF_GetPageCount(this.ptr);
   }
 
-  pageSize(index: number): PageSize {
-    const page = this.m.FPDF_LoadPage(this.ptr, index);
-    try {
-      return { width: this.m.FPDF_GetPageWidthF(page), height: this.m.FPDF_GetPageHeightF(page) };
-    } finally {
-      this.m.FPDF_ClosePage(page);
-    }
-  }
-
   private withPage<T>(index: number, fn: (page: number) => T): T {
     const page = this.m.FPDF_LoadPage(this.ptr, index);
-    if (!page) throw new Error(`ページ ${index} を読み込めません`);
+    if (!page) throw new Error(`ページ ${index + 1} を読み込めません`);
     try {
       return fn(page);
     } finally {
@@ -112,7 +137,33 @@ export class PdfDocument {
     }
   }
 
-  /** ページを RGBA ビットマップに描画する */
+  pageSize(index: number): PageSize {
+    const { width, height } = this.pageInfo(index);
+    return { width, height };
+  }
+
+  pageInfo(index: number): PageInfo {
+    return this.withPage(index, (page) => {
+      const p = this.engine._alloc.malloc(16);
+      const f = () => new Float32Array(this.engine._alloc.heapF32().buffer, p, 4);
+      let mediaBox: PageInfo["mediaBox"];
+      if (this.m.FPDFPage_GetMediaBox(page, p, p + 4, p + 8, p + 12)) {
+        const [left, bottom, right, top] = f();
+        mediaBox = { left, bottom, right, top };
+      } else {
+        mediaBox = { left: 0, bottom: 0, right: this.m.FPDF_GetPageWidthF(page), top: this.m.FPDF_GetPageHeightF(page) };
+      }
+      this.engine._alloc.free(p);
+      return {
+        width: this.m.FPDF_GetPageWidthF(page),
+        height: this.m.FPDF_GetPageHeightF(page),
+        rotation: ((this.m.FPDFPage_GetRotation(page) & 3) * 90) as PageInfo["rotation"],
+        mediaBox,
+      };
+    });
+  }
+
+  /** ページを RGBA ビットマップに描画する（/Rotate を反映した向き） */
   render(index: number, scale = 1): { width: number; height: number; rgba: Uint8Array } {
     return this.withPage(index, (page) => {
       const w = Math.max(1, Math.round(this.m.FPDF_GetPageWidthF(page) * scale));
@@ -132,7 +183,6 @@ export class PdfDocument {
     });
   }
 
-  /** ページのテキストを取り出す */
   extractText(index: number): string {
     return this.withPage(index, (page) => {
       const tp = this.m.FPDFText_LoadPage(page);
@@ -146,11 +196,7 @@ export class PdfDocument {
     });
   }
 
-  /**
-   * 別の文書のページを取り込む（結合・挿入）。
-   * @param pages 取り込むページ番号（0始まり）。省略時は全ページ
-   * @param at 挿入位置（0始まり）。省略時は末尾
-   */
+  /** 別の文書のページを取り込む。pages 省略時は全ページ、at 省略時は末尾 */
   importPages(src: PdfDocument, pages?: number[], at = this.pageCount): void {
     const indices = pages ?? Array.from({ length: src.pageCount }, (_, i) => i);
     const arr = new Int32Array(indices);
@@ -164,7 +210,6 @@ export class PdfDocument {
     this.m.FPDFPage_Delete(this.ptr, index);
   }
 
-  /** ページを並べ替える（`pages` を `dest` の位置へ移動） */
   movePages(pages: number[], dest: number): void {
     const arr = new Int32Array(pages);
     const ptr = this.engine._alloc.copyIn(new Uint8Array(arr.buffer));
@@ -173,7 +218,7 @@ export class PdfDocument {
     if (!ok) throw new Error("ページの移動に失敗しました");
   }
 
-  /** 回転（0〜3 = 0°, 90°, 180°, 270°） */
+  /** /Rotate を設定（0〜3 = 0°, 90°, 180°, 270°） */
   setRotation(index: number, quarterTurns: 0 | 1 | 2 | 3): void {
     this.withPage(index, (page) => {
       this.m.FPDFPage_SetRotation(page, quarterTurns);
@@ -185,9 +230,60 @@ export class PdfDocument {
     this.m.FPDF_ClosePage(page);
   }
 
+  /** 注釈・フォームの見た目をページの中身に焼き込む */
+  flattenPage(index: number): void {
+    this.withPage(index, (page) => {
+      this.m.FPDFPage_Flatten(page, FLAT_PRINT);
+    });
+  }
+
+  /** ページに書き込む。fn の中で PageEditor を使う */
+  editPage(index: number, fn: (editor: PageEditor) => void): void {
+    this.withPage(index, (page) => {
+      const xobjects: number[] = [];
+      const editor: PageEditor = {
+        addText: (font, text, fontSize, matrix, [r, g, b]) => {
+          if (!text) return;
+          const obj = this.m.FPDFPageObj_CreateTextObj(this.ptr, font, fontSize);
+          const wptr = this.engine._alloc.utf16(text);
+          this.m.FPDFText_SetText(obj, wptr);
+          this.engine._alloc.free(wptr);
+          this.m.FPDFPageObj_SetFillColor(obj, r, g, b, 255);
+          this.m.FPDFPageObj_Transform(obj, ...matrix);
+          this.m.FPDFPage_InsertObject(page, obj);
+        },
+        addImage: (bytes, kind, matrix) => {
+          const obj = this.m.FPDFPageObj_NewImageObj(this.ptr);
+          const ptr = this.engine._alloc.copyIn(bytes);
+          const ok =
+            kind === "jpeg"
+              ? this.m.EPDFImageObj_SetJpeg(0, 0, obj, ptr, bytes.byteLength)
+              : this.m.EPDFImageObj_SetPng(0, 0, obj, ptr, bytes.byteLength);
+          this.engine._alloc.free(ptr);
+          if (!ok) {
+            this.m.FPDFPageObj_Destroy(obj);
+            throw new Error("画像を埋め込めませんでした");
+          }
+          this.m.FPDFImageObj_SetMatrix(obj, ...matrix);
+          this.m.FPDFPage_InsertObject(page, obj);
+        },
+        drawPage: (src, srcIndex, matrix) => {
+          const xobj = this.m.FPDF_NewXObjectFromPage(this.ptr, src.ptr, srcIndex);
+          if (!xobj) throw new Error("ページを取り込めませんでした");
+          xobjects.push(xobj);
+          const form = this.m.FPDF_NewFormObjectFromXObject(xobj);
+          this.m.FPDFPageObj_Transform(form, ...matrix);
+          this.m.FPDFPage_InsertObject(page, form);
+        },
+      };
+      fn(editor);
+      this.m.FPDFPage_GenerateContent(page);
+      for (const x of xobjects) this.m.FPDF_CloseXObject(x);
+    });
+  }
+
   /**
-   * ページサイズ変更：元ページをフォームXObject化して、新しいサイズのページに拡大縮小して描く。
-   * 新しい文書を返す（元の文書は変更しない）。
+   * ページサイズ変更（技術検証で使った簡易版）。本実装は export.ts の exportDocument を使う。
    */
   resized(target: PageSize, mode: FitMode, pages?: number[]): PdfDocument {
     const out = this.engine.createEmpty();
@@ -202,17 +298,10 @@ export class PdfDocument {
       let sy = target.height / src.height;
       if (mode === "fit") sx = sy = Math.min(sx, sy);
       if (mode === "none") sx = sy = 1;
-      const tx = (target.width - src.width * sx) / 2;
-      const ty = (target.height - src.height * sy) / 2;
-
-      const page = this.m.FPDFPage_New(out.ptr, i, target.width, target.height);
-      const xobj = this.m.FPDF_NewXObjectFromPage(out.ptr, this.ptr, i);
-      const form = this.m.FPDF_NewFormObjectFromXObject(xobj);
-      this.m.FPDFPageObj_Transform(form, sx, 0, 0, sy, tx, ty);
-      this.m.FPDFPage_InsertObject(page, form);
-      this.m.FPDFPage_GenerateContent(page);
-      this.m.FPDF_CloseXObject(xobj);
-      this.m.FPDF_ClosePage(page);
+      out.insertBlankPage(i, target);
+      out.editPage(i, (e) =>
+        e.drawPage(this, i, [sx, 0, 0, sy, (target.width - src.width * sx) / 2, (target.height - src.height * sy) / 2]),
+      );
     }
     return out;
   }
@@ -226,26 +315,14 @@ export class PdfDocument {
     return font;
   }
 
-  /** テキストを追加する（座標は PDF の単位 pt、原点は左下） */
+  /** テキストを追加する（技術検証用の簡易版。座標は pt、原点は左下） */
   addText(index: number, font: number, text: string, x: number, y: number, size: number): void {
-    this.withPage(index, (page) => {
-      const obj = this.m.FPDFPageObj_CreateTextObj(this.ptr, font, size);
-      const wptr = this.engine._alloc.utf16(text);
-      this.m.FPDFText_SetText(obj, wptr);
-      this.engine._alloc.free(wptr);
-      this.m.FPDFPageObj_Transform(obj, 1, 0, 0, 1, x, y);
-      this.m.FPDFPage_InsertObject(page, obj);
-      this.m.FPDFPage_GenerateContent(page);
-    });
+    this.editPage(index, (e) => e.addText(font, text, size, [1, 0, 0, 1, x, y], [0, 0, 0]));
   }
 
-  /**
-   * 墨消し：矩形内のテキストを削除して黒塗りする（座標は pt、原点は左下）。
-   * 戻り値は変更があったかどうか。
-   */
+  /** 墨消し：矩形内のテキストを削除して黒塗りする（座標は pt、原点は左下） */
   redactRect(index: number, rect: { left: number; bottom: number; right: number; top: number }): boolean {
     return this.withPage(index, (page) => {
-      // FS_RECTF: left, top, right, bottom
       const ptr = this.engine._alloc.copyIn(new Uint8Array(16));
       new Float32Array(this.engine._alloc.heapF32().buffer, ptr, 4).set([rect.left, rect.top, rect.right, rect.bottom]);
       const ok = this.m.EPDFText_RedactInRect(page, ptr, true, true);
@@ -263,6 +340,12 @@ export class PdfDocument {
     return this.m.EPDF_SetEncryption(this.ptr, userPassword, ownerPassword, permissions);
   }
 
+  setTitle(title: string): void {
+    const ptr = this.engine._alloc.utf16(title);
+    this.m.EPDF_SetMetaText(this.ptr, "Title", ptr);
+    this.engine._alloc.free(ptr);
+  }
+
   save(): Uint8Array {
     const writer = this.m.PDFiumExt_OpenFileWriter();
     this.m.PDFiumExt_SaveAsCopy(this.ptr, writer);
@@ -276,6 +359,8 @@ export class PdfDocument {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     this.m.FPDF_CloseDocument(this.ptr);
     if (this.bufferPtr) this.engine._alloc.free(this.bufferPtr);
     for (const p of this.retained) this.engine._alloc.free(p);
