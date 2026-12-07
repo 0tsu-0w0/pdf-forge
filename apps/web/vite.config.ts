@@ -1,0 +1,11 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  // Tauri から読み込むため相対パスで出力する
+  base: "./",
+  worker: { format: "es" },
+  server: { port: 5173, strictPort: true },
+  build: { target: "es2022" },
+});

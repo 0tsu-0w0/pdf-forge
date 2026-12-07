@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spike-linux:
+    name: 技術検証（Linux / Node + Chromium）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pnpm install --frozen-lockfile
+      - run: pip install reportlab pillow
+      - run: python spike/fixtures/generate.py
+      - run: npx tsc -p .
+      - run: pnpm spike
+      - run: pnpm --filter @pdf-forge/web build
+      - name: ブラウザで動作確認
+        run: |
+          npm i -g playwright
+          npx playwright install --with-deps chromium
+          NODE_PATH=$(npm root -g) node spike/browser-check.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spike-out-linux
+          path: spike/out
+
+  desktop-windows:
+    name: 技術検証（Windows / Tauri + WebView2）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - run: pnpm install --frozen-lockfile
+      - run: pip install reportlab pillow
+      - run: python spike/fixtures/generate.py
+      - run: pnpm spike
+      - name: Web 版を Edge（WebView2 と同じエンジン）で動作確認
+        shell: bash
+        run: |
+          pnpm --filter @pdf-forge/web build
+          npm i -g playwright
+          BROWSER_CHANNEL=msedge NODE_PATH=$(npm root -g) node spike/browser-check.mjs
+      - name: デスクトップ版（Tauri）をビルド
+        run: pnpm --filter @pdf-forge/desktop build
+      - name: 起動確認（10秒間クラッシュせずに動くか）
+        shell: pwsh
+        run: |
+          $exe = "apps/desktop/src-tauri/target/release/pdf-forge.exe"
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 10
+          if ($p.HasExited) { throw "アプリが起動直後に終了しました (exit=$($p.ExitCode))" }
+          Stop-Process -Id $p.Id
+          Write-Host "起動OK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdf-forge-windows-installer
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spike-out-windows
+          path: spike/out
