@@ -15,7 +15,7 @@
 ## 技術構成（予定）
 - デスクトップ：Tauri 2（Windows 優先）
 - 画面：Vite + React + TypeScript
-- PDF エンジン：PDFium（WASM）＋ qpdf（WASM）
+- PDF エンジン：PDFium（WASM）＋ HarfBuzz（フォントのサブセット化）
 
 ## ライセンス
 [MIT](LICENSE)
