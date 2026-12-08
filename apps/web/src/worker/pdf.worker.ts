@@ -40,6 +40,7 @@ const font = () =>
 const sources = new Map<string, ExportSource & { doc: PdfDocument }>();
 const images = new Map<string, ExportImage & ImageInfo>();
 let seq = 0;
+let exporting: AbortController | null = null;
 
 export type OpenResult = { ok: true; source: SourceInfo } | { ok: false; reason: "password" | "invalid"; message: string };
 
@@ -93,11 +94,30 @@ const api = {
     return info;
   },
 
-  async export(state: DocumentState, title?: string): Promise<Uint8Array> {
-    const e = await engine();
-    const hasText = state.pages.some((p) => p.overlays.some((o) => o.type === "text" && o.text.trim()));
-    const bytes = exportDocument(e, state, sources, images, { font: hasText ? await font() : undefined, title });
-    return Comlink.transfer(bytes, [bytes.buffer as ArrayBuffer]);
+  /** 書き出す。onProgress は画面側の関数（Comlink.proxy）。cancelExport で中止できる */
+  async export(state: DocumentState, title?: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array> {
+    const ac = new AbortController();
+    exporting = ac;
+    try {
+      const e = await engine();
+      const hasText = state.pages.some((p) => p.overlays.some((o) => o.type === "text" && o.text.trim()));
+      const f = hasText ? await font() : undefined;
+      const bytes = await exportDocument(e, state, sources, images, {
+        font: f,
+        title,
+        signal: ac.signal,
+        onProgress: onProgress && ((done, total) => void onProgress(done, total)),
+      });
+      return Comlink.transfer(bytes, [bytes.buffer as ArrayBuffer]);
+    } finally {
+      if (exporting === ac) exporting = null;
+      (onProgress as unknown as { [Comlink.releaseProxy]?: () => void } | undefined)?.[Comlink.releaseProxy]?.();
+    }
+  },
+
+  /** 書き出しを中止する（書き出し中の export は AbortError で失敗する） */
+  async cancelExport(): Promise<void> {
+    exporting?.abort();
   },
 
   async closeSources(ids: string[]): Promise<void> {

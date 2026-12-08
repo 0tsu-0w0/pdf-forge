@@ -14,9 +14,10 @@ import {
 } from "@pdf-forge/core";
 import { insertBlank, neighborSize, resizeEachOriented, resizeTargets, targetPageIds } from "../state/actions";
 import { getDoc, useEditor } from "../state/store";
+import { FilesDialog } from "./FilesDialog";
 import { PageFrame } from "./PageFrame";
 
-function Modal({ title, children, onClose, footer, wide }: { title: string; children: ReactNode; onClose: () => void; footer: ReactNode; wide?: boolean }) {
+export function Modal({ title, children, onClose, footer, wide }: { title: string; children: ReactNode; onClose: () => void; footer: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
@@ -55,6 +56,8 @@ export function Dialogs() {
       return <ResizeDialog />;
     case "blank":
       return <BlankDialog />;
+    case "files":
+      return <FilesDialog req={dialog} resolve={dialog.resolve} />;
     case "password":
       return <PasswordDialog fileName={dialog.fileName} retry={dialog.retry} resolve={dialog.resolve} />;
     case "confirm":
@@ -105,6 +108,20 @@ function PasswordDialog({ fileName, retry, resolve }: { fileName: string; retry:
 }
 
 type PaperChoice = PaperName | "custom";
+type CustomUnit = "mm" | "inch" | "pt";
+const UNIT_SPECS: Record<CustomUnit, { label: string; min: number; max: number; step: number; decimals: number }> = {
+  mm: { label: "mm", min: 10, max: 5000, step: 1, decimals: 1 },
+  inch: { label: "インチ", min: 0.5, max: 200, step: 0.01, decimals: 2 },
+  pt: { label: "pt", min: 30, max: 14400, step: 1, decimals: 1 },
+};
+function unitToPt(v: number, unit: CustomUnit): number {
+  return unit === "mm" ? mmToPt(v) : unit === "inch" ? v * 72 : v;
+}
+function ptToUnit(pt: number, unit: CustomUnit): number {
+  const v = unit === "mm" ? ptToMm(pt) : unit === "inch" ? pt / 72 : pt;
+  const f = 10 ** UNIT_SPECS[unit].decimals;
+  return Math.round(v * f) / f;
+}
 const PAPERS = Object.keys(PAPER_SIZES) as PaperName[];
 
 function BlankDialog() {
@@ -176,6 +193,7 @@ function ResizeDialog() {
   const [paper, setPaper] = useState<PaperChoice>("A4");
   const [customW, setCustomW] = useState(210);
   const [customH, setCustomH] = useState(297);
+  const [customUnit, setCustomUnit] = useState<CustomUnit>("mm");
   const [orientation, setOrientation] = useState<"auto" | "portrait" | "landscape">("auto");
   const [mode, setMode] = useState<FitMode>("fit");
   const [margin, setMargin] = useState({ top: 0, right: 0, bottom: 0, left: 0 });
@@ -195,7 +213,16 @@ function ResizeDialog() {
   }
   const pages = getDoc().pages;
   const ids = indices.map((i) => pages[i].id);
-  const base: Size = paper === "custom" ? { width: mmToPt(customW), height: mmToPt(customH) } : PAPER_SIZES[paper];
+  const base: Size =
+    paper === "custom" ? { width: unitToPt(customW, customUnit), height: unitToPt(customH, customUnit) } : PAPER_SIZES[paper];
+  const unitSpec = UNIT_SPECS[customUnit];
+  const changeUnit = (next: CustomUnit) => {
+    const w = ptToUnit(unitToPt(customW, customUnit), next);
+    const h = ptToUnit(unitToPt(customH, customUnit), next);
+    setCustomW(w);
+    setCustomH(h);
+    setCustomUnit(next);
+  };
   const margins = { top: mmToPt(margin.top), right: mmToPt(margin.right), bottom: mmToPt(margin.bottom), left: mmToPt(margin.left) };
 
   const previewPage = pages[indices[0]];
@@ -281,12 +308,20 @@ function ResizeDialog() {
             {paper === "custom" && (
               <div className="field-row">
                 <label className="field">
-                  幅（mm）
-                  <input type="number" min={10} max={5000} value={customW} onChange={(e) => setCustomW(Number(e.target.value))} />
+                  幅（{unitSpec.label}）
+                  <input type="number" min={unitSpec.min} max={unitSpec.max} step={unitSpec.step} value={customW} onChange={(e) => setCustomW(Number(e.target.value))} />
                 </label>
                 <label className="field">
-                  高さ（mm）
-                  <input type="number" min={10} max={5000} value={customH} onChange={(e) => setCustomH(Number(e.target.value))} />
+                  高さ（{unitSpec.label}）
+                  <input type="number" min={unitSpec.min} max={unitSpec.max} step={unitSpec.step} value={customH} onChange={(e) => setCustomH(Number(e.target.value))} />
+                </label>
+                <label className="field">
+                  単位
+                  <select aria-label="単位" value={customUnit} onChange={(e) => changeUnit(e.target.value as CustomUnit)}>
+                    <option value="mm">mm</option>
+                    <option value="inch">インチ</option>
+                    <option value="pt">pt</option>
+                  </select>
                 </label>
               </div>
             )}
