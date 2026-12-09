@@ -1,4 +1,4 @@
-import { readDroppedFiles } from "./files";
+import { FILE_KINDS, readDroppedFiles } from "./files";
 import type { PickedFile, Platform, SaveTarget } from "./index";
 
 type PickerWindow = Window & {
@@ -68,11 +68,15 @@ export const webPlatform: Platform = {
     return readDroppedFiles(await inputPick("image/*", true));
   },
 
-  async saveAs(bytes, suggestedName) {
+  async saveAs(bytes, suggestedName, kind = "pdf") {
+    const type = FILE_KINDS[kind];
     if (hasFsAccess) {
       let handle: FileSystemFileHandle;
       try {
-        handle = await w.showSaveFilePicker!({ suggestedName, types: PDF_TYPES });
+        handle = await w.showSaveFilePicker!({
+          suggestedName,
+          types: [{ description: type.description, accept: { [type.mime]: type.extensions.map((e) => `.${e}`) } }],
+        });
       } catch (e) {
         if ((e as DOMException).name === "AbortError") return null;
         throw e;
@@ -81,7 +85,7 @@ export const webPlatform: Platform = {
       await this.overwrite(bytes, target);
       return target;
     }
-    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: type.mime }));
     const a = document.createElement("a");
     a.href = url;
     a.download = suggestedName;

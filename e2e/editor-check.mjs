@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(join(root, "package.json"));
 const { chromium } = require("playwright");
+const { unzipSync } = createRequire(join(root, "apps/web/package.json"))("fflate");
 const pdfjs = await import(pathToFileURL(join(root, "node_modules/pdfjs-dist/legacy/build/pdf.mjs")).href);
 
 const dist = join(root, "apps/web/dist");
@@ -147,6 +148,36 @@ try {
   await shot("5-grid");
   await page.getByTestId("toggle-view").click();
 
+  // ページ番号（「1 / 100」の書式）
+  await page.getByTestId("decorate-menu").click();
+  await page.getByTestId("menu-page-numbers").click();
+  await page.getByTestId("pn-format").selectOption("n/total");
+  await shot("5a-page-numbers");
+  await page.getByTestId("deco-ok").click();
+  // ヘッダー（上中央）と透かし
+  await page.getByTestId("decorate-menu").click();
+  await page.getByTestId("menu-header-footer").click();
+  await page.getByTestId("hf-top-center").fill("社内資料 p.{page}");
+  await page.getByTestId("deco-ok").click();
+  await page.getByTestId("decorate-menu").click();
+  await page.getByTestId("menu-watermark").click();
+  await page.getByTestId("wm-text").fill("DRAFT");
+  await page.getByTestId("deco-ok").click();
+  const deco = await page.evaluate(() => Object.keys(window.__pdfForge.useEditor.getState().history.present.decorations ?? {}).sort().join(","));
+  check(deco === "headerFooter,pageNumbers,watermark", `ページ番号・ヘッダー・透かしを付ける（${deco}）`);
+  check((await page.locator(".decoration-layer text").filter({ hasText: "DRAFT" }).count()) > 0, "画面上でも透かしが見える");
+  await shot("5b-decorated");
+
+  // 文書の設定（タイトルとパスワード、印刷を禁止）
+  await page.getByTestId("doc-props").click();
+  await page.getByTestId("docprops-title").fill("E2E テスト文書");
+  await page.getByTestId("docprops-protect").check();
+  await page.getByTestId("docprops-password").fill("pw123");
+  await page.getByTestId("docprops-password2").fill("pw123");
+  await page.getByTestId("docprops-allow-print").uncheck();
+  await shot("5c-doc-props");
+  await page.getByTestId("docprops-ok").click();
+
   // 保存（この経路ではダウンロード）
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("save").click()]);
   const saved = join(out, "saved.pdf");
@@ -158,6 +189,7 @@ try {
   // 保存した PDF を pdf.js で読み直して確かめる
   const doc = await pdfjs.getDocument({
     data: new Uint8Array(readFileSync(saved)),
+    password: "pw123",
     standardFontDataUrl: join(root, "node_modules/pdfjs-dist/standard_fonts").replaceAll("\\", "/") + "/",
   }).promise;
   check(doc.numPages === 100, `保存した PDF は 100 ページ（${doc.numPages}）`);
@@ -170,10 +202,48 @@ try {
   const v2 = p2.getViewport({ scale: 1 });
   const t2 = (await p2.getTextContent()).items.map((i) => i.str).join("");
   check(v2.width > v2.height && t2.includes("2"), `2ページ目は挿入した横長のページ（${t2.slice(0, 20)}）`);
+  check(t2.includes("2 / 100") && t2.includes("社内資料 p.2") && t2.includes("DRAFT"), "ページ番号・ヘッダー・透かしが PDF に入っている");
+  const meta = await doc.getMetadata();
+  check(meta.info.Title === "E2E テスト文書", `タイトルが入っている（${meta.info.Title}）`);
+  const perms = await doc.getPermissions();
+  check(!!perms && ![...perms].includes(pdfjs.PermissionFlag.PRINT), "パスワード付きで、印刷が禁止されている");
   const last = await doc.getPage(100);
   const lv = last.getViewport({ scale: 1 });
   check(lv.width > lv.height, "最後のページ（横長の PDF から）は横長のまま");
   await doc.cleanup();
+
+  // 分割（50ページずつ → 2つの PDF を ZIP で）
+  await page.getByTestId("export-menu").click();
+  await page.getByTestId("menu-split").click();
+  await page.getByTestId("split-every").fill("50");
+  await shot("6a-split-dialog");
+  const [zipDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("split-ok").click()]);
+  const zip = unzipSync(new Uint8Array(readFileSync(await zipDl.path())));
+  const names = Object.keys(zip).sort();
+  check(names.length === 2 && names[0].endsWith("_001-050.pdf") && names[1].endsWith("_051-100.pdf"), `50ページずつに分割して ZIP で書き出す（${names.join(", ")}）`);
+  const part2 = await pdfjs.getDocument({ data: zip[names[1]], password: "pw123" }).promise;
+  check(part2.numPages === 50 && (await part2.getMetadata()).info.Title === "E2E テスト文書", "分割した PDF にもパスワードと文書情報が付く");
+  await part2.cleanup();
+
+  // 画像に書き出す（2ページを PNG で → ZIP、1ページを JPEG で → そのまま）
+  await page.getByTestId("export-menu").click();
+  await page.getByTestId("menu-images").click();
+  await page.getByTestId("images-dpi").selectOption("72");
+  await page.getByTestId("images-range").fill("1-2");
+  await shot("6b-images-dialog");
+  const [imgZipDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("images-ok").click()]);
+  const imgs = unzipSync(new Uint8Array(readFileSync(await imgZipDl.path())));
+  const pngs = Object.keys(imgs).sort();
+  const png0 = imgs[pngs[0]];
+  const pngW = png0 ? new DataView(png0.buffer, png0.byteOffset).getUint32(16) : 0;
+  check(pngs.length === 2 && pngs[0].endsWith("_001.png") && pngW === 842, `2ページを PNG（72dpi、幅 ${pngW}px）にして ZIP で書き出す`);
+  await page.getByTestId("export-menu").click();
+  await page.getByTestId("menu-images").click();
+  await page.getByTestId("images-format").selectOption("jpeg");
+  await page.getByTestId("images-range").fill("3");
+  const [jpgDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("images-ok").click()]);
+  const jpg = readFileSync(await jpgDl.path());
+  check(jpg[0] === 0xff && jpg[1] === 0xd8, "1ページだけなら JPEG をそのまま書き出す");
 
   // 保存の中止：ページを増やして（約1600ページ）書き出しに時間がかかるようにし、途中で中止する
   await page.getByTestId("thumb").first().click();

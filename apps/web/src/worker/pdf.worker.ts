@@ -7,10 +7,13 @@
  * - 書き出しは packages/engine の exportDocument
  */
 import * as Comlink from "comlink";
-import type { DocumentState, ImageInfo, SourceInfo } from "@pdf-forge/core";
+import { zipSync } from "fflate";
+import { decorationChars, type DecorationContext, type DocumentMetadata, type DocumentState, type ImageInfo, type SourceInfo } from "@pdf-forge/core";
 import {
   exportDocument,
+  ExportAbortedError,
   FontSubsetter,
+  splitDocument,
   PasswordError,
   PdfiumEngine,
   type ExportImage,
@@ -42,7 +45,83 @@ const images = new Map<string, ExportImage & ImageInfo>();
 let seq = 0;
 let exporting: AbortController | null = null;
 
-export type OpenResult = { ok: true; source: SourceInfo } | { ok: false; reason: "password" | "invalid"; message: string };
+export interface OpenedSource {
+  source: SourceInfo;
+  /** パスワードで保護されていたか */
+  encrypted: boolean;
+  metadata: DocumentMetadata;
+}
+
+export type OpenResult = ({ ok: true } & OpenedSource) | { ok: false; reason: "password" | "invalid"; message: string };
+
+export interface ExportRequest {
+  title?: string;
+  decorationContext: DecorationContext;
+}
+
+export interface ImageExportOptions {
+  format: "png" | "jpeg";
+  /** 解像度（dpi） */
+  dpi: number;
+  /** JPEG の画質（0〜1） */
+  quality: number;
+  /** 書き出すページ（0 始まり） */
+  pages: number[];
+  /** ファイル名のもと（拡張子なし） */
+  baseName: string;
+}
+
+/** 書き出した結果。複数のファイルは ZIP にまとめる */
+export interface Packed {
+  bytes: Uint8Array;
+  kind: "pdf" | "png" | "jpeg" | "zip";
+  name: string;
+  /** 中のファイルの数 */
+  count: number;
+}
+
+type Progress = (done: number, total: number) => void;
+
+const releaseProxy = (p: unknown) => (p as { [Comlink.releaseProxy]?: () => void } | undefined)?.[Comlink.releaseProxy]?.();
+
+/** 書き出し中の処理を1つだけ走らせ、cancelExport で中止できるようにする */
+async function exclusive<T>(onProgress: Progress | undefined, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ac = new AbortController();
+  exporting = ac;
+  try {
+    return await fn(ac.signal);
+  } finally {
+    if (exporting === ac) exporting = null;
+    releaseProxy(onProgress);
+  }
+}
+
+async function exportPdf(state: DocumentState, req: ExportRequest, signal: AbortSignal, onProgress?: Progress, extra: { security?: null } = {}) {
+  const e = await engine();
+  const hasText =
+    state.pages.some((p) => p.overlays.some((o) => o.type === "text" && o.text.trim())) ||
+    decorationChars(state, req.decorationContext).trim().length > 0;
+  const f = hasText ? await font() : undefined;
+  return exportDocument(e, state, sources, images, {
+    font: f,
+    title: req.title,
+    decorationContext: req.decorationContext,
+    signal,
+    onProgress,
+    ...extra,
+  });
+}
+
+const pad = (n: number, total: number) => String(n).padStart(String(total).length, "0");
+
+function pack(files: { name: string; bytes: Uint8Array }[], kind: Packed["kind"], baseName: string): Packed {
+  if (files.length === 1) return { bytes: files[0].bytes, kind, name: files[0].name, count: 1 };
+  // 画像も PDF も圧縮済みなので、ZIP は無圧縮で速くまとめる
+  const bytes = zipSync(Object.fromEntries(files.map((f) => [f.name, [f.bytes, { level: 0 }]])));
+  return { bytes, kind: "zip", name: `${baseName}.zip`, count: files.length };
+}
+
+const transferPacked = (p: Packed) => Comlink.transfer(p, [p.bytes.buffer as ArrayBuffer]);
 
 const api = {
   async init(): Promise<void> {
@@ -61,7 +140,13 @@ const api = {
     const id = `s${++seq}`;
     sources.set(id, { bytes, password, doc });
     const pages = Array.from({ length: doc.pageCount }, (_, i) => ({ size: doc.pageSize(i) }));
-    return { ok: true, source: { id, name, pageCount: pages.length, pages } };
+    const metadata: DocumentMetadata = {
+      title: doc.getMeta("Title"),
+      author: doc.getMeta("Author"),
+      subject: doc.getMeta("Subject"),
+      keywords: doc.getMeta("Keywords"),
+    };
+    return { ok: true, source: { id, name, pageCount: pages.length, pages }, encrypted: doc.isEncrypted, metadata };
   },
 
   /** 元ファイルのページを描く（元の向き）。scale は pt あたりの画素数 */
@@ -95,24 +180,57 @@ const api = {
   },
 
   /** 書き出す。onProgress は画面側の関数（Comlink.proxy）。cancelExport で中止できる */
-  async export(state: DocumentState, title?: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array> {
-    const ac = new AbortController();
-    exporting = ac;
-    try {
-      const e = await engine();
-      const hasText = state.pages.some((p) => p.overlays.some((o) => o.type === "text" && o.text.trim()));
-      const f = hasText ? await font() : undefined;
-      const bytes = await exportDocument(e, state, sources, images, {
-        font: f,
-        title,
-        signal: ac.signal,
-        onProgress: onProgress && ((done, total) => void onProgress(done, total)),
-      });
+  async export(state: DocumentState, req: ExportRequest, onProgress?: Progress): Promise<Uint8Array> {
+    return exclusive(onProgress, async (signal) => {
+      const bytes = await exportPdf(state, req, signal, onProgress && ((d, t) => void onProgress(d, t)));
       return Comlink.transfer(bytes, [bytes.buffer as ArrayBuffer]);
-    } finally {
-      if (exporting === ac) exporting = null;
-      (onProgress as unknown as { [Comlink.releaseProxy]?: () => void } | undefined)?.[Comlink.releaseProxy]?.();
-    }
+    });
+  },
+
+  /** ページを画像にする（付加・書き込みも含めた見た目のまま） */
+  async exportImages(state: DocumentState, req: ExportRequest, opts: ImageExportOptions, onProgress?: Progress): Promise<Packed> {
+    return exclusive(onProgress, async (signal) => {
+      const n = state.pages.length;
+      const total = n + opts.pages.length;
+      const pdf = await exportPdf(state, req, signal, onProgress && ((d) => void onProgress(d, total)), { security: null });
+      const doc = (await engine()).open(pdf);
+      try {
+        const files: { name: string; bytes: Uint8Array }[] = [];
+        const ext = opts.format === "png" ? "png" : "jpg";
+        for (const [k, index] of opts.pages.entries()) {
+          if (signal.aborted) throw new ExportAbortedError();
+          const { width, height, rgba } = doc.render(index, opts.dpi / 72);
+          const canvas = new OffscreenCanvas(width, height);
+          canvas.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer as ArrayBuffer), width, height), 0, 0);
+          const blob = await canvas.convertToBlob({ type: `image/${opts.format}`, quality: opts.quality });
+          files.push({ name: `${opts.baseName}_${pad(index + 1, n)}.${ext}`, bytes: new Uint8Array(await blob.arrayBuffer()) });
+          void onProgress?.(n + k + 1, total);
+        }
+        return transferPacked(pack(files, opts.format, opts.baseName));
+      } finally {
+        doc.close();
+      }
+    });
+  },
+
+  /** ページの組ごとの PDF に分ける（文書情報・パスワードはそれぞれに付ける） */
+  async split(state: DocumentState, req: ExportRequest, parts: number[][], baseName: string, onProgress?: Progress): Promise<Packed> {
+    return exclusive(onProgress, async (signal) => {
+      const n = state.pages.length;
+      const total = n + parts.length;
+      const pdf = await exportPdf(state, req, signal, onProgress && ((d) => void onProgress(d, total)), { security: null });
+      const outs = await splitDocument(await engine(), pdf, parts, state, {
+        title: req.title,
+        signal,
+        onProgress: onProgress && ((d) => void onProgress(n + d, total)),
+      });
+      const files = outs.map((bytes, k) => {
+        const p = parts[k];
+        const label = p.length === 1 ? pad(p[0] + 1, n) : `${pad(p[0] + 1, n)}-${pad(p[p.length - 1] + 1, n)}`;
+        return { name: `${baseName}_${label}.pdf`, bytes };
+      });
+      return transferPacked(pack(files, "pdf", baseName));
+    });
   },
 
   /** 書き出しを中止する（書き出し中の export は AbortError で失敗する） */

@@ -90,6 +90,14 @@ export function chain(...ms: Matrix[]): Matrix {
   return ms.reduce(compose, IDENTITY);
 }
 
+/** 反時計回りに deg 度回す（y 上向きの座標で） */
+export function rotate(deg: number): Matrix {
+  const r = (deg * Math.PI) / 180;
+  const c = Math.cos(r);
+  const s = Math.sin(r);
+  return [c, s, -s, c, 0, 0];
+}
+
 export function invert(m: Matrix): Matrix {
   const [a, b, c, d, e, f] = m;
   const det = a * d - b * c;

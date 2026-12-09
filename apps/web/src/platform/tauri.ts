@@ -2,7 +2,7 @@
  * デスクトップ版（Tauri）。ネイティブのファイルダイアログで開き、選んだパスへ上書き保存する。
  * ダイアログで選んだパスだけがファイルアクセスの許可範囲に入る（Tauri の権限設定）。
  */
-import { mimeFromName } from "./files";
+import { FILE_KINDS, mimeFromName } from "./files";
 import type { PickedFile, Platform } from "./index";
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -37,9 +37,10 @@ export const tauriPlatform: Platform = {
     return files.map((f) => ({ ...f, target: null }));
   },
 
-  async saveAs(bytes, suggestedName) {
+  async saveAs(bytes, suggestedName, kind = "pdf") {
     const { save } = await import("@tauri-apps/plugin-dialog");
-    const path = await save({ defaultPath: suggestedName, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+    const type = FILE_KINDS[kind];
+    const path = await save({ defaultPath: suggestedName, filters: [{ name: type.description, extensions: type.extensions }] });
     if (!path) return null;
     const target = { kind: "path" as const, path, name: baseName(path) };
     await this.overwrite(bytes, target);

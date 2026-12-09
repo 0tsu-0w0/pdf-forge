@@ -8,7 +8,8 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { pageGeometry, type PageRef } from "@pdf-forge/core";
 import { renderPage } from "../lib/pdf-client";
 import { imageUrl } from "../lib/image-urls";
-import { TEXT_FONT_FAMILY, TEXT_LINE_HEIGHT } from "@pdf-forge/core";
+import { decorationItems, TEXT_FONT_FAMILY, TEXT_LINE_HEIGHT } from "@pdf-forge/core";
+import { decorationContext, useEditor } from "../state/store";
 
 function useNearViewport<T extends Element>(rootMargin = "600px") {
   const ref = useRef<T>(null);
@@ -104,9 +105,59 @@ export const PageFrame = memo(function PageFrame({ page, pxPerPt: k, className, 
         </div>
       )}
       {near && (renderOverlays ? renderOverlays(page, k) : <StaticOverlays page={page} pxPerPt={k} />)}
+      {near && <DecorationLayer pageId={page.id} />}
     </div>
   );
 });
+
+/**
+ * ページ番号・ヘッダー／フッター・透かし。書き出しと同じ decorationItems で配置する。
+ * SVG は pt 単位の viewBox で描くので、拡大率に関係なく位置が合う（文字はベースラインで揃う）。
+ */
+function DecorationLayer({ pageId }: { pageId: string }) {
+  const doc = useEditor((s) => s.history.present);
+  const fileName = useEditor((s) => s.fileName);
+  if (!doc.decorations) return null;
+  const index = doc.pages.findIndex((p) => p.id === pageId);
+  if (index < 0) return null;
+  const items = decorationItems(doc, index, decorationContext(fileName));
+  if (!items.length) return null;
+  const { width, height } = pageGeometry(doc.pages[index]).size;
+  return (
+    <svg className="decoration-layer" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden>
+      {items.map((it, i) =>
+        it.kind === "text" ? (
+          <text
+            key={i}
+            x={it.x}
+            y={it.y + it.baselineShift}
+            textAnchor={it.align === 0 ? "start" : it.align === 0.5 ? "middle" : "end"}
+            fontSize={it.fontSize}
+            fontFamily={TEXT_FONT_FAMILY}
+            fill={it.color}
+            fillOpacity={it.opacity}
+            transform={it.angle ? `rotate(${-it.angle} ${it.x} ${it.y})` : undefined}
+            style={{ whiteSpace: "pre" }}
+          >
+            {it.text}
+          </text>
+        ) : (
+          <image
+            key={i}
+            href={imageUrl(it.imageId)}
+            x={it.x - it.width / 2}
+            y={it.y - it.height / 2}
+            width={it.width}
+            height={it.height}
+            opacity={it.opacity}
+            preserveAspectRatio="none"
+            transform={it.angle ? `rotate(${-it.angle} ${it.x} ${it.y})` : undefined}
+          />
+        ),
+      )}
+    </svg>
+  );
+}
 
 /** 編集できないオーバーレイ（サムネイル用） */
 export function StaticOverlays({ page, pxPerPt: k }: { page: PageRef; pxPerPt: number }) {
