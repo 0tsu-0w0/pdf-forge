@@ -28,6 +28,34 @@ export function addRotation(a: Rotation, b: number): Rotation {
   return ((((a + b) % 360) + 360) % 360) as Rotation;
 }
 
+/** 余白を、箱ごと時計回りに delta 度回したあとの余白にする */
+export function rotateMargins(m: Margins, delta: Rotation): Margins {
+  const { top, right, bottom, left } = m;
+  switch (delta) {
+    case 90:
+      return { top: left, right: top, bottom: right, left: bottom };
+    case 180:
+      return { top: bottom, right: left, bottom: top, left: right };
+    case 270:
+      return { top: right, right: bottom, bottom: left, left: top };
+    default:
+      return { ...m };
+  }
+}
+
+/** 切り抜いたあとの元ページの大きさ（content.size の向き） */
+export function croppedSize(page: Pick<PageRef, "content" | "crop">): Size {
+  const c = page.crop;
+  const s = page.content.size;
+  if (!c) return { ...s };
+  return { width: Math.max(1, s.width - c.left - c.right), height: Math.max(1, s.height - c.top - c.bottom) };
+}
+
+/** 切り抜きの量を、表示の向き（追加の回転を反映）で */
+export function cropInDisplay(page: Pick<PageRef, "crop" | "rotation">): Margins {
+  return rotateMargins(page.crop ?? ZERO_MARGINS, page.rotation);
+}
+
 export function orient(size: Size, orientation: "portrait" | "landscape"): Size {
   const long = Math.max(size.width, size.height);
   const short = Math.min(size.width, size.height);
@@ -40,7 +68,7 @@ export function orient(size: Size, orientation: "portrait" | "landscape"): Size 
 export interface PageGeometry {
   /** 最終的なページサイズ（表示の向き） */
   size: Size;
-  /** 中身（元ページを追加の回転まで反映したもの）の表示サイズ（拡大縮小前） */
+  /** 中身（元ページを切り抜き・追加の回転まで反映したもの）の表示サイズ（拡大縮小前） */
   content: Size;
   /** 中身の拡大率 */
   scaleX: number;
@@ -50,8 +78,8 @@ export interface PageGeometry {
   offsetY: number;
 }
 
-export function pageGeometry(page: Pick<PageRef, "content" | "rotation" | "resize">): PageGeometry {
-  const content = rotateSize(page.content.size, page.rotation);
+export function pageGeometry(page: Pick<PageRef, "content" | "rotation" | "resize" | "crop">): PageGeometry {
+  const content = rotateSize(croppedSize(page), page.rotation);
   const r = page.resize;
   if (!r) return { size: content, content, scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 };
 
@@ -155,4 +183,27 @@ export function rotatePoint(x: number, y: number, delta: Rotation, W: number, H:
     case 270:
       return [y, W - x];
   }
+}
+
+/**
+ * 元ページの座標（content.size の向き、切り抜き前、左上原点・下向き +y）→ 表示中のページの座標。
+ * 検索結果の位置や、切り抜きを変えたときの書き込みの位置合わせに使う。
+ */
+export function contentToDisplay(page: Pick<PageRef, "content" | "rotation" | "resize" | "crop">, u: number, v: number): [number, number] {
+  const c = page.crop ?? ZERO_MARGINS;
+  const s = croppedSize(page);
+  const [x, y] = rotatePoint(u - c.left, v - c.top, page.rotation, s.width, s.height);
+  const g = pageGeometry(page);
+  return [g.offsetX + x * g.scaleX, g.offsetY + y * g.scaleY];
+}
+
+/** contentToDisplay の逆 */
+export function displayToContent(page: Pick<PageRef, "content" | "rotation" | "resize" | "crop">, x: number, y: number): [number, number] {
+  const g = pageGeometry(page);
+  const c = page.crop ?? ZERO_MARGINS;
+  const s = croppedSize(page);
+  const back = ((360 - page.rotation) % 360) as Rotation;
+  const shown = rotateSize(s, page.rotation);
+  const [u, v] = rotatePoint((x - g.offsetX) / g.scaleX, (y - g.offsetY) / g.scaleY, back, shown.width, shown.height);
+  return [u + c.left, v + c.top];
 }

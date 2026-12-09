@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  documentOutline,
+  outlineSplitStarts,
+  replacePages,
+  contentToDisplay,
+  cropPages,
+  displayToContent,
   splitParts,
   amend,
   apply,
@@ -218,6 +224,79 @@ describe("ページ範囲", () => {
   });
   it("書き出し", () => {
     expect(formatPageRange([0, 1, 2, 4, 7, 8])).toBe("1-3, 5, 8-9");
+  });
+});
+
+describe("しおり", () => {
+  const src = (id: string, n: number) => ({ id, name: id, pageCount: n, pages: Array.from({ length: n }, () => ({ size: { width: 10, height: 10 } })) });
+  const outline = [
+    { title: "A", page: 0, children: [{ title: "A1", page: 1, children: [] }] },
+    { title: "B", page: null, children: [{ title: "B1", page: 2, children: [] }] },
+    { title: "C", page: 3, children: [] },
+  ];
+  it("文書のページに付け替え、消したページのしおりは外す", () => {
+    const a = pagesFromSource(src("a", 4));
+    const b = pagesFromSource(src("b", 1));
+    // b の1ページ目、a の 3・1・3（複製）ページ目。a の 2・4 ページ目は消した
+    const state = { pages: [b[0], a[2], a[0], { ...a[2], id: "dup" }] };
+    const result = documentOutline(state, { a: outline, b: [{ title: "表紙", page: 0, children: [] }] });
+    expect(result).toEqual([
+      { title: "表紙", page: 0, children: [] },
+      { title: "A", page: 2, children: [] },
+      { title: "B", page: null, children: [{ title: "B1", page: 1, children: [] }] },
+    ]);
+  });
+  it("一番上のしおりの位置で区切る（行き先のない見出しは最初の子の位置）", () => {
+    expect(outlineSplitStarts(outline)).toEqual([2, 3]);
+    expect(outlineSplitStarts([{ title: "x", page: 0, children: [] }])).toEqual([]);
+  });
+});
+
+describe("ページの置き換え", () => {
+  it("対象の最初の位置に、新しいページを入れる（枚数が違ってもよい）", () => {
+    const pages = ["a", "b", "c", "d", "e"].map((id) => ({ ...blankPage({ width: 10, height: 10 }), id }));
+    const nw = ["x", "y", "z"].map((id) => ({ ...blankPage({ width: 10, height: 10 }), id }));
+    const ids = (s: { pages: { id: string }[] }) => s.pages.map((p) => p.id).join("");
+    expect(ids(replacePages({ pages }, ["b", "c"], nw))).toBe("axyzde");
+    expect(ids(replacePages({ pages }, ["d", "b"], nw.slice(0, 1)))).toBe("axce");
+    expect(ids(replacePages({ pages }, ["q"], nw))).toBe("abcde");
+  });
+});
+
+describe("切り抜き", () => {
+  const page = (rotation: 0 | 90 | 180 | 270 = 0) => ({ ...blankPage({ width: 600, height: 800 }), rotation });
+  it("切り抜くとページが小さくなり、回転しても中身と一緒に回る", () => {
+    const s0 = { pages: [page()] };
+    const s1 = cropPages(s0, [s0.pages[0].id], { top: 100, right: 50, bottom: 0, left: 50 });
+    expect(pageGeometry(s1.pages[0]).size).toEqual({ width: 500, height: 700 });
+    const s2 = rotatePages(s1, [s1.pages[0].id], 90);
+    expect(pageGeometry(s2.pages[0]).size).toEqual({ width: 700, height: 500 });
+    // 元ページの (50, 100)（切り抜いた左上）は、右回転後は表示の右上
+    expect(contentToDisplay(s2.pages[0], 50, 100)).toEqual([700, 0]);
+  });
+  it("表示座標と元ページの座標の行き来（回転・切り抜き・サイズ変更）", () => {
+    for (const r of [0, 90, 180, 270] as const) {
+      const p = { ...page(r), crop: { top: 10, right: 20, bottom: 30, left: 40 }, resize: { width: 300, height: 300, mode: "fit" as const, margins: { top: 5, right: 5, bottom: 5, left: 5 } } };
+      const [x, y] = contentToDisplay(p, 123, 456);
+      const [u, v] = displayToContent(p, x, y);
+      expect(u).toBeCloseTo(123);
+      expect(v).toBeCloseTo(456);
+    }
+  });
+  it("書き込みは中身の同じ場所に残る", () => {
+    const p = page();
+    p.overlays = [{ id: "o", type: "text", x: 200, y: 300, width: 100, height: 20, text: "x", fontSize: 12, color: "#000000" }];
+    const s = cropPages({ pages: [p] }, [p.id], { top: 100, right: 0, bottom: 0, left: 50 });
+    expect(s.pages[0].overlays[0]).toMatchObject({ x: 150, y: 200 });
+    // 外すと元に戻る
+    const back = cropPages(s, [p.id], null);
+    expect(back.pages[0].crop).toBeNull();
+    expect(back.pages[0].overlays[0]).toMatchObject({ x: 200, y: 300 });
+  });
+  it("削りすぎは残りが 1pt になるまでに抑える", () => {
+    const p = page();
+    const s = cropPages({ pages: [p] }, [p.id], { top: 0, right: 500, bottom: 0, left: 500 });
+    expect(pageGeometry(s.pages[0]).size.width).toBeCloseTo(1);
   });
 });
 

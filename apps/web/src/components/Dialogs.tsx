@@ -1,23 +1,23 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  formatPageRange,
   mmToPt,
   orient,
   PAPER_SIZES,
   pageGeometry,
-  parsePageRange,
   ptToMm,
   type Align,
   type FitMode,
   type PaperName,
   type Size,
 } from "@pdf-forge/core";
-import { insertBlank, neighborSize, resizeEachOriented, resizeTargets, targetPageIds } from "../state/actions";
+import { insertBlank, neighborSize, resizeEachOriented, resizeTargets } from "../state/actions";
 import { getDoc, useEditor } from "../state/store";
 import { AlignGrid, HeaderFooterDialog, PageNumberDialog, WatermarkDialog } from "./DecorationDialogs";
+import { CropDialog } from "./CropDialog";
 import { DocPropsDialog } from "./DocPropsDialog";
 import { ExportImagesDialog, SplitDialog } from "./ExportDialogs";
 import { FilesDialog } from "./FilesDialog";
+import { TargetFieldset, useTargetPages } from "./TargetPages";
 import { PageFrame } from "./PageFrame";
 
 export function Modal({ title, children, onClose, footer, wide }: { title: string; children: ReactNode; onClose: () => void; footer: ReactNode; wide?: boolean }) {
@@ -69,6 +69,8 @@ export function Dialogs() {
       return <ExportImagesDialog />;
     case "split":
       return <SplitDialog />;
+    case "crop":
+      return <CropDialog />;
     case "docProps":
       return <DocPropsDialog onClose={close} />;
     case "files":
@@ -190,15 +192,7 @@ function BlankDialog() {
 }
 
 function ResizeDialog() {
-  const pageCount = getDoc().pages.length;
-  const initialTargets = useMemo(() => {
-    const ids = new Set(targetPageIds());
-    return getDoc()
-      .pages.map((p, i) => (ids.has(p.id) ? i : -1))
-      .filter((i) => i >= 0);
-  }, []);
-  const [scope, setScope] = useState<"selected" | "all" | "range">(initialTargets.length && initialTargets.length < pageCount ? "selected" : "all");
-  const [rangeText, setRangeText] = useState(formatPageRange(initialTargets));
+  const t = useTargetPages();
   const [paper, setPaper] = useState<PaperChoice>("A4");
   const [customW, setCustomW] = useState(210);
   const [customH, setCustomH] = useState(297);
@@ -208,20 +202,8 @@ function ResizeDialog() {
   const [margin, setMargin] = useState({ top: 0, right: 0, bottom: 0, left: 0 });
   const [align, setAlign] = useState<Align>({ x: 0.5, y: 0.5 });
 
-  let indices: number[] = [];
-  let rangeError = "";
-  try {
-    indices =
-      scope === "all"
-        ? Array.from({ length: pageCount }, (_, i) => i)
-        : scope === "selected"
-          ? initialTargets
-          : parsePageRange(rangeText, pageCount);
-  } catch (e) {
-    rangeError = (e as Error).message;
-  }
+  const { indices, ids, error: rangeError } = t;
   const pages = getDoc().pages;
-  const ids = indices.map((i) => pages[i].id);
   const base: Size =
     paper === "custom" ? { width: unitToPt(customW, customUnit), height: unitToPt(customH, customUnit) } : PAPER_SIZES[paper];
   const unitSpec = UNIT_SPECS[customUnit];
@@ -278,28 +260,7 @@ function ResizeDialog() {
     >
       <div className="resize-layout">
         <div className="resize-form">
-          <fieldset>
-            <legend>対象</legend>
-            <label>
-              <input type="radio" checked={scope === "all"} onChange={() => setScope("all")} /> すべてのページ（{pageCount}）
-            </label>
-            <label>
-              <input type="radio" checked={scope === "selected"} disabled={!initialTargets.length} onChange={() => setScope("selected")} /> 選択中のページ（{initialTargets.length}）
-            </label>
-            <label className="inline">
-              <input type="radio" checked={scope === "range"} onChange={() => setScope("range")} /> 範囲
-              <input
-                type="text"
-                value={rangeText}
-                placeholder="例：1-3, 5"
-                onFocus={() => setScope("range")}
-                onChange={(e) => setRangeText(e.target.value)}
-                aria-label="ページ範囲"
-                aria-invalid={!!rangeError}
-              />
-            </label>
-            {rangeError && <p className="error-text">{rangeError}</p>}
-          </fieldset>
+          <TargetFieldset t={t} />
 
           <fieldset>
             <legend>用紙</legend>

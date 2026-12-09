@@ -7,11 +7,13 @@ import {
   insertImagesWithDialog,
   insertPdfWithDialog,
   openWithDialog,
+  replaceSelectedWithDialog,
   rotateSelected,
   save,
   saveAs,
   shiftSelected,
 } from "../state/actions";
+import { openSearch } from "../state/search";
 import { redo, undo, useCanRedo, useCanUndo, useDoc, useEditor } from "../state/store";
 import { PX_PER_PT_AT_100, zoomStep } from "./Viewer";
 import { pageGeometry } from "@pdf-forge/core";
@@ -24,6 +26,8 @@ function Btn({
   shortcut,
   pressed,
   testId,
+  compact,
+  title,
 }: {
   label: string;
   icon: ReactNode;
@@ -32,20 +36,25 @@ function Btn({
   shortcut?: string;
   pressed?: boolean;
   testId?: string;
+  /** アイコンだけ（名前はツールチップと読み上げ） */
+  compact?: boolean;
+  /** ツールチップと読み上げの名前（省略時は label） */
+  title?: string;
 }) {
   return (
     <button
-      className={`tool-btn ${pressed ? "is-pressed" : ""}`}
+      className={`tool-btn ${pressed ? "is-pressed" : ""} ${compact ? "is-compact" : ""}`}
       onClick={onClick}
+      aria-label={compact || title ? (title ?? label) : undefined}
       disabled={disabled}
-      title={shortcut ? `${label}（${shortcut}）` : label}
+      title={shortcut ? `${title ?? label}（${shortcut}）` : (title ?? label)}
       aria-pressed={pressed}
       data-testid={testId}
     >
       <span className="tool-icon" aria-hidden>
         {icon}
       </span>
-      <span className="tool-label">{label}</span>
+      {!compact && <span className="tool-label">{label}</span>}
     </button>
   );
 }
@@ -169,8 +178,11 @@ const icons = {
   up: <I d="M12 19V5M5 12l7-7 7 7" />,
   down: <I d="M12 5v14M19 12l-7 7-7-7" />,
   resize: <I d="M4 9V4h5M20 15v5h-5M4 4l7 7M20 20l-7-7" />,
+  replace: <I d="M4 8h13l-3-3M20 16H7l3 3" />,
+  crop: <I d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14" />,
   extract: <I d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM12 18v-6M9 15l3 3 3-3" />,
   text: <I d="M5 6V4h14v2M12 4v16M9 20h6" />,
+  search: <I d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5" />,
   zoomOut: <I d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5M8 11h6" />,
   zoomIn: <I d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5M8 11h6M11 8v6" />,
   fit: <I d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" />,
@@ -209,22 +221,32 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
         <Btn label="別名で保存" icon={icons.saveAs} onClick={saveAs} disabled={!hasDoc} shortcut="Ctrl+Shift+S" />
       </Group>
       <Group label="取り消し">
-        <Btn label="元に戻す" icon={icons.undo} onClick={undo} disabled={!canUndo} shortcut="Ctrl+Z" testId="undo" />
-        <Btn label="やり直し" icon={icons.redo} onClick={redo} disabled={!canRedo} shortcut="Ctrl+Y" />
+        <Btn label="元に戻す" icon={icons.undo} onClick={undo} disabled={!canUndo} shortcut="Ctrl+Z" testId="undo" compact />
+        <Btn label="やり直し" icon={icons.redo} onClick={redo} disabled={!canRedo} shortcut="Ctrl+Y" compact />
       </Group>
       <Group label="挿入">
-        <Btn label="PDFを挿入" icon={icons.insertPdf} onClick={insertPdfWithDialog} disabled={!hasDoc} />
-        <Btn label="空白ページ" icon={icons.blank} onClick={() => useEditor.setState({ dialog: { kind: "blank" } })} disabled={!hasDoc} testId="insert-blank" />
-        <Btn label="画像ページ" icon={icons.image} onClick={insertImagesWithDialog} disabled={!hasDoc} />
+        <Menu
+          label="挿入"
+          icon={icons.insertPdf}
+          disabled={!hasDoc}
+          testId="insert-menu"
+          items={[
+            { label: "PDFを挿入…", onClick: insertPdfWithDialog, testId: "menu-insert-pdf" },
+            { label: "空白ページ…", onClick: () => useEditor.setState({ dialog: { kind: "blank" } }), testId: "insert-blank" },
+            { label: "画像をページとして挿入…", onClick: insertImagesWithDialog, testId: "menu-insert-images" },
+          ]}
+        />
       </Group>
       <Group label="ページ">
-        <Btn label={`${target}を削除`} icon={icons.delete} onClick={deleteSelected} disabled={!hasTarget} shortcut="Delete" testId="delete" />
-        <Btn label="左に回転" icon={icons.rotL} onClick={() => rotateSelected(270)} disabled={!hasTarget} shortcut="Ctrl+[" />
-        <Btn label="右に回転" icon={icons.rotR} onClick={() => rotateSelected(90)} disabled={!hasTarget} shortcut="Ctrl+]" testId="rotate-right" />
+        <Btn label="削除" title={`${target}を削除`} icon={icons.delete} onClick={deleteSelected} disabled={!hasTarget} shortcut="Delete" testId="delete" />
+        <Btn label="左に回転" icon={icons.rotL} onClick={() => rotateSelected(270)} disabled={!hasTarget} shortcut="Ctrl+[" compact />
+        <Btn label="右に回転" icon={icons.rotR} onClick={() => rotateSelected(90)} disabled={!hasTarget} shortcut="Ctrl+]" testId="rotate-right" compact />
+        <Btn label="置き換え" icon={icons.replace} onClick={replaceSelectedWithDialog} disabled={!hasTarget} testId="replace" />
         <Btn label="複製" icon={icons.dup} onClick={duplicateSelected} disabled={!hasTarget} shortcut="Ctrl+D" testId="duplicate" />
-        <Btn label="前へ" icon={icons.up} onClick={() => shiftSelected(-1)} disabled={!hasTarget} shortcut="Alt+↑" />
-        <Btn label="後ろへ" icon={icons.down} onClick={() => shiftSelected(1)} disabled={!hasTarget} shortcut="Alt+↓" />
+        <Btn label="前へ" icon={icons.up} onClick={() => shiftSelected(-1)} disabled={!hasTarget} shortcut="Alt+↑" compact />
+        <Btn label="後ろへ" icon={icons.down} onClick={() => shiftSelected(1)} disabled={!hasTarget} shortcut="Alt+↓" compact />
         <Btn label="サイズ変更" icon={icons.resize} onClick={() => useEditor.setState({ dialog: { kind: "resize" } })} disabled={!hasDoc} testId="resize" />
+        <Btn label="切り抜き" icon={icons.crop} onClick={() => useEditor.setState({ dialog: { kind: "crop" } })} disabled={!hasDoc} testId="crop" />
       </Group>
       <Group label="文書">
         <Menu
@@ -265,13 +287,14 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
       </Group>
       <div className="toolbar-spacer" />
       <Group label="表示">
+        <Btn label="検索" icon={icons.search} onClick={openSearch} disabled={!hasDoc || view === "grid"} shortcut="Ctrl+F" testId="search" />
         <Btn label={view === "grid" ? "本文表示" : "ページ整理"} icon={view === "grid" ? icons.pages : icons.grid} onClick={() => setView(view === "grid" ? "pages" : "grid")} disabled={!hasDoc} testId="toggle-view" />
-        <Btn label="縮小" icon={icons.zoomOut} onClick={() => useEditor.setState({ zoom: zoomStep(zoom, -1) })} disabled={!hasDoc} shortcut="Ctrl+-" />
+        <Btn label="縮小" icon={icons.zoomOut} onClick={() => useEditor.setState({ zoom: zoomStep(zoom, -1) })} disabled={!hasDoc} shortcut="Ctrl+-" compact />
         <span className="zoom-value" aria-live="polite">
           {Math.round(zoom * 100)}%
         </span>
-        <Btn label="拡大" icon={icons.zoomIn} onClick={() => useEditor.setState({ zoom: zoomStep(zoom, 1) })} disabled={!hasDoc} shortcut="Ctrl++" />
-        <Btn label="幅に合わせる" icon={icons.fit} onClick={fitWidth} disabled={!hasDoc || view === "grid"} />
+        <Btn label="拡大" icon={icons.zoomIn} onClick={() => useEditor.setState({ zoom: zoomStep(zoom, 1) })} disabled={!hasDoc} shortcut="Ctrl++" compact />
+        <Btn label="幅に合わせる" icon={icons.fit} onClick={fitWidth} disabled={!hasDoc || view === "grid"} compact />
       </Group>
     </div>
   );

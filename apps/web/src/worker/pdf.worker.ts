@@ -8,7 +8,7 @@
  */
 import * as Comlink from "comlink";
 import { zipSync } from "fflate";
-import { decorationChars, type DecorationContext, type DocumentMetadata, type DocumentState, type ImageInfo, type SourceInfo } from "@pdf-forge/core";
+import { decorationChars, type DecorationContext, type DocumentMetadata, type DocumentState, type ImageInfo, type OutlineItem, type SourceInfo } from "@pdf-forge/core";
 import {
   exportDocument,
   ExportAbortedError,
@@ -19,6 +19,7 @@ import {
   type ExportImage,
   type ExportSource,
   type PdfDocument,
+  type TextRect,
 } from "@pdf-forge/engine";
 import pdfiumWasmUrl from "@embedpdf/pdfium/pdfium.wasm?url";
 import subsetWasmUrl from "harfbuzzjs/dist/harfbuzz-subset.wasm?url";
@@ -146,7 +147,26 @@ const api = {
       subject: doc.getMeta("Subject"),
       keywords: doc.getMeta("Keywords"),
     };
-    return { ok: true, source: { id, name, pageCount: pages.length, pages }, encrypted: doc.isEncrypted, metadata };
+    let outline: OutlineItem[] = [];
+    try {
+      outline = doc.outline();
+    } catch {
+      // 壊れたしおりは無視する
+    }
+    return { ok: true, source: { id, name, pageCount: pages.length, pages, outline }, encrypted: doc.isEncrypted, metadata };
+  },
+
+  /** 元ファイルのページから文字列を探す。結果は items と同じ順（元ページの表示座標の矩形） */
+  async search(items: { sourceId: string; index: number }[], query: string, matchCase: boolean): Promise<TextRect[][][]> {
+    return items.map(({ sourceId, index }) => {
+      const src = sources.get(sourceId);
+      if (!src) return [];
+      try {
+        return src.doc.findText(index, query, { matchCase });
+      } catch {
+        return [];
+      }
+    });
   },
 
   /** 元ファイルのページを描く（元の向き）。scale は pt あたりの画素数 */

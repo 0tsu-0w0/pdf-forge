@@ -7,6 +7,7 @@
  * 単位はすべて pt（1/72 インチ）。座標は「表示されている向きのページ」の左上を原点、下向きを +y とする。
  */
 import type { Decorations } from "./decorations";
+import type { OutlineItem } from "./outline";
 
 /** 時計回りの回転角 */
 export type Rotation = 0 | 90 | 180 | 270;
@@ -100,6 +101,11 @@ export interface PageRef {
   content: PageContent;
   /** 追加の回転（元PDFの /Rotate に上乗せ） */
   rotation: Rotation;
+  /**
+   * 切り抜き。元ページ（content.size の向き、追加の回転の前）の上下左右から削る量（pt）。
+   * 回転しても中身と一緒に回るよう、元ページの向きで持つ。
+   */
+  crop?: Margins | null;
   /** ページサイズ変更。null なら元のサイズ */
   resize: ResizeSpec | null;
   /** 追加したテキスト・画像 */
@@ -138,6 +144,8 @@ export interface SourceInfo {
   name: string;
   pageCount: number;
   pages: { size: Size }[];
+  /** しおり（元ファイルのページ番号） */
+  outline?: OutlineItem[];
 }
 
 /** 追加した画像の情報（取り消しの対象外） */

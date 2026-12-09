@@ -5,3 +5,4 @@ export * from "./history";
 export * from "./range";
 export * from "./text";
 export * from "./decorations";
+export * from "./outline";

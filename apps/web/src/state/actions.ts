@@ -4,9 +4,11 @@
 import {
   addOverlay,
   blankPage,
+  cropPages,
   deletePages,
   duplicatePages,
   EMPTY_DOCUMENT,
+  formatPageRange,
   createHistory,
   imagePage,
   insertPages,
@@ -19,13 +21,17 @@ import {
   pickPages,
   referencedResources,
   removeOverlay,
+  replacePages,
   resizePages,
+  rotateMargins,
   rotatePages,
   updateOverlay,
   type DocumentState,
   type ImageOverlay,
+  type Margins,
   type PageRef,
   type ResizeSpec,
+  type Rotation,
   type Size,
   type SourceInfo,
   type DocumentMetadata,
@@ -48,6 +54,7 @@ import {
   askFiles,
   decorationContext,
   type BusyTask,
+  type FilesRequest,
   type FilesResult,
 } from "./store";
 
@@ -191,8 +198,9 @@ async function releaseLoaded(items: Loaded[]) {
  */
 async function arrange(
   loaded: Loaded[],
-  mode: "open" | "insert",
+  mode: "open" | "insert" | "replace",
   at: number,
+  extra: Pick<FilesRequest, "replace" | "defaultRange"> = {},
 ): Promise<{ pages: PageRef[]; at: number; used: Loaded[] } | null> {
   const ask = mode === "open" ? loaded.length > 1 : loaded.length > 1 || loaded.some((l) => l.kind === "pdf");
   let result: FilesResult | null = { items: loaded.map((l) => ({ key: l.key, pages: null })), at };
@@ -207,6 +215,7 @@ async function arrange(
       })),
       docPages: getDoc().pages.length,
       defaultAt: at,
+      ...extra,
     });
   }
   const used = result ? result.items.map((r) => loaded.find((l) => l.key === r.key)!) : [];
@@ -291,6 +300,37 @@ export async function insertFiles(files: PickedFile[], at = insertionIndex()) {
   );
 }
 
+/** 選択中のページを、別の PDF（や画像）のページと入れ替える */
+export async function replaceSelectedWithDialog() {
+  const ids = targetPageIds();
+  if (!ids.length) return toast("置き換えるページを選んでください", "error");
+  const files = await platform.pickPdfs(true);
+  if (!files.length) return;
+  const doc = getDoc();
+  const indices = ids.map((id) => doc.pages.findIndex((p) => p.id === id)).filter((i) => i >= 0);
+  const label = formatPageRange(indices);
+  await withBusy(
+    "ファイルを読み込んでいます…",
+    async (task) => {
+      const loaded = await loadFiles(files, task);
+      if (!loaded.length) return;
+      // 1つの PDF で同じページ番号があれば、それを既定にする（改訂版との差し替えによくある使い方）
+      const fits = loaded.length === 1 && loaded[0].kind === "pdf" && Math.max(...indices) < loaded[0].source.pageCount;
+      const r = await arrange(loaded, "replace", 0, { replace: { count: ids.length, label }, defaultRange: fits ? label : undefined });
+      if (!r) return;
+      const { pages } = r;
+      commit((d) => replacePages(d, ids, pages), {
+        selection: pages.map((p) => p.id),
+        anchor: pages[0].id,
+        activePageId: pages[0].id,
+      });
+      requestScroll(pages[0].id);
+      toast(`${ids.length}ページを${pages.length}ページに置き換えました（Ctrl+Z で元に戻せます）`);
+    },
+    { cancellable: true },
+  );
+}
+
 export async function openWithDialog() {
   const files = await platform.pickPdfs(true);
   if (files.length) await openAsNew(files);
@@ -353,6 +393,23 @@ export function deleteSelected() {
   const next = after[Math.min(firstIndex, after.length - 1)];
   if (next) useEditor.setState({ activePageId: next.id, selection: [next.id], anchor: next.id });
   toast(`${ids.length}ページを削除しました（Ctrl+Z で元に戻せます）`);
+}
+
+/**
+ * 切り抜く（null で外す）。margins は見えている向きの量で、ページごとに元ページの向きに直して設定する。
+ */
+export function cropTargets(ids: string[], margins: Margins | null) {
+  if (!ids.length) return;
+  commit((d) => {
+    let next = d;
+    for (const id of ids) {
+      const p = next.pages.find((x) => x.id === id);
+      if (!p) continue;
+      next = cropPages(next, [id], margins && rotateMargins(margins, ((360 - p.rotation) % 360) as Rotation));
+    }
+    return next;
+  });
+  toast(margins ? `${ids.length}ページを切り抜きました` : `${ids.length}ページの切り抜きを外しました`);
 }
 
 export function rotateSelected(delta: 90 | 180 | 270) {

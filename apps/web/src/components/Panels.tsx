@@ -2,6 +2,7 @@ import { useState } from "react";
 import { formatPageRange, pageGeometry, parsePageRange, ptToMm } from "@pdf-forge/core";
 import { deleteOverlay, imagesToPdfWithDialog, openWithDialog, patchOverlay, selectByIndices } from "../state/actions";
 import { dismissToast, getDoc, useDoc, useEditor, useIsDirty } from "../state/store";
+import { OutlinePanel, useDocumentOutline } from "./OutlinePanel";
 import { PageList } from "./PageList";
 
 export function Sidebar() {
@@ -10,6 +11,9 @@ export function Sidebar() {
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const indices = doc.pages.map((p, i) => (selection.includes(p.id) ? i : -1)).filter((i) => i >= 0);
+  const outline = useDocumentOutline();
+  const [tab, setTab] = useState<"pages" | "outline">("pages");
+  const showOutline = tab === "outline" && outline.length > 0;
 
   const apply = () => {
     try {
@@ -25,29 +29,47 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar" aria-label="ページ一覧">
-      <div className="sidebar-head">
-        <form
-          className="range-select"
-          onSubmit={(e) => {
-            e.preventDefault();
-            apply();
-          }}
-        >
-          <input
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder={indices.length ? formatPageRange(indices) : "例：1-3, 5"}
-            aria-label="ページ範囲で選択"
-            aria-invalid={!!error}
-            data-testid="range-input"
-          />
-          <button type="submit">選択</button>
-        </form>
-        {error && <p className="error-text small">{error}</p>}
-      </div>
-      <div className="sidebar-list">
-        <PageList variant="sidebar" />
-      </div>
+      {outline.length > 0 && (
+        <div className="sidebar-tabs" role="tablist">
+          <button role="tab" aria-selected={!showOutline} onClick={() => setTab("pages")}>
+            ページ
+          </button>
+          <button role="tab" aria-selected={showOutline} onClick={() => setTab("outline")} data-testid="tab-outline">
+            しおり
+          </button>
+        </div>
+      )}
+      {showOutline ? (
+        <div className="sidebar-list">
+          <OutlinePanel items={outline} />
+        </div>
+      ) : (
+        <>
+          <div className="sidebar-head">
+            <form
+              className="range-select"
+              onSubmit={(e) => {
+                e.preventDefault();
+                apply();
+              }}
+            >
+              <input
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={indices.length ? formatPageRange(indices) : "例：1-3, 5"}
+                aria-label="ページ範囲で選択"
+                aria-invalid={!!error}
+                data-testid="range-input"
+              />
+              <button type="submit">選択</button>
+            </form>
+            {error && <p className="error-text small">{error}</p>}
+          </div>
+          <div className="sidebar-list">
+            <PageList variant="sidebar" />
+          </div>
+        </>
+      )}
     </aside>
   );
 }
@@ -116,6 +138,8 @@ export function PropertiesPanel() {
         </dd>
         <dt>回転</dt>
         <dd>{active.rotation}°</dd>
+        <dt>切り抜き</dt>
+        <dd>{active.crop ? "あり" : "なし"}</dd>
         <dt>サイズ変更</dt>
         <dd>{active.resize ? { fit: "縦横比を保つ", stretch: "引き伸ばし", none: "拡大縮小なし" }[active.resize.mode] : "なし"}</dd>
         <dt>書き込み</dt>

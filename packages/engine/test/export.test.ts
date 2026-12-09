@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { PNG } from "pngjs";
 import {
   blankPage,
+  cropPages,
   duplicatePages,
   insertPages,
   movePages,
@@ -142,6 +143,128 @@ describe("exportDocument", () => {
     expect(pixelAt(doc, 0, A4.width / 2, g.offsetY / 2)).toEqual([255, 255, 255]);
     expect(doc.extractText(0)).toContain("L-1");
     doc.close();
+  });
+
+  describe("検索・しおり", () => {
+    it("文字列を探し、元ページの表示座標で位置を返す（/Rotate も反映）", () => {
+      const plain = engine.open(makePdf("Q", [A4, A4]));
+      const hits = plain.findText(1, "q-2");
+      expect(hits).toHaveLength(1);
+      const r = hits[0][0];
+      expect(r.left).toBeGreaterThan(35);
+      expect(r.left).toBeLessThan(45);
+      // ベースラインは上から 60pt（左上原点）
+      expect(r.bottom).toBeGreaterThan(55);
+      expect(r.bottom).toBeLessThan(70);
+      expect(r.top).toBeLessThan(r.bottom - 10);
+      expect(plain.findText(1, "q-2", { matchCase: true })).toHaveLength(0);
+      expect(plain.findText(0, "Q-")).toHaveLength(1);
+      // 右に90°回したページ：中心が回した位置にある
+      const turned = engine.open(makePdf("Q", [A4, A4], [0, 1]));
+      const t = turned.findText(1, "Q-2")[0][0];
+      const [cx, cy] = [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
+      expect((t.left + t.right) / 2).toBeCloseTo(A4.height - cy, 0);
+      expect((t.top + t.bottom) / 2).toBeCloseTo(cx, 0);
+      plain.close();
+      turned.close();
+    });
+
+    it("しおりを引き継ぐ（並べ替え・削除に合わせて付け替え、分割でも残る）", async () => {
+      const doc = engine.open(makePdf("B", [A4, A4, A4, A4]));
+      doc.addOutline([
+        { title: "第1章", page: 0, children: [{ title: "1.1 節", page: 1, children: [] }] },
+        { title: "第2章", page: 2, children: [] },
+        { title: "付録", page: 3, children: [] },
+      ]);
+      const src = doc.save();
+      doc.close();
+      const info = sourceInfo("b", src);
+      const reread = engine.open(src);
+      expect(reread.outline()).toEqual([
+        { title: "第1章", page: 0, children: [{ title: "1.1 節", page: 1, children: [] }] },
+        { title: "第2章", page: 2, children: [] },
+        { title: "付録", page: 3, children: [] },
+      ]);
+      reread.close();
+      // 2ページ目を消し、4ページ目を先頭へ
+      let s: DocumentState = { pages: pagesFromSource(info) };
+      const [p1, p2, , p4] = s.pages;
+      s = { ...s, pages: s.pages.filter((p) => p !== p2) };
+      s = movePages(s, [p4.id], p1.id);
+      const out = await exportDocument(engine, s, new Map([["b", { bytes: src }]]), new Map());
+      const o = engine.open(out);
+      expect(o.outline()).toEqual([
+        { title: "第1章", page: 1, children: [] },
+        { title: "第2章", page: 2, children: [] },
+        { title: "付録", page: 0, children: [] },
+      ]);
+      o.close();
+      const parts = await splitDocument(engine, out, [[0, 1], [2]], s);
+      const second = engine.open(parts[1]);
+      expect(second.outline()).toEqual([{ title: "第2章", page: 0, children: [] }]);
+      second.close();
+      // 引き継がない指定
+      const none = engine.open(await exportDocument(engine, s, new Map([["b", { bytes: src }]]), new Map(), { outline: false }));
+      expect(none.outline()).toEqual([]);
+      none.close();
+    });
+  });
+
+  describe("切り抜き", () => {
+    /** 表示の左上 100pt 四方が赤い、/Rotate 90 の横長ページ（842×595） */
+    async function redCornerPdf() {
+      const base = makePdf("C", [A4], [1]);
+      const info = sourceInfo("c0", base);
+      const s: DocumentState = { pages: pagesFromSource(info) };
+      s.pages[0].overlays = [{ id: "r", type: "image", imageId: "red", x: 0, y: 0, width: 100, height: 100 }];
+      const bytes = await exportDocument(engine, s, new Map([["c0", { bytes: base }]]), new Map([["red", red]]));
+      return { bytes, info: sourceInfo("c", bytes) };
+    }
+
+    it("回転付きのページを切り抜く（CropBox）", async () => {
+      const { bytes, info } = await redCornerPdf();
+      expect(info.pages[0].size.width).toBeCloseTo(842, 0);
+      for (const [crop, w, color] of [
+        [{ top: 0, right: 0, bottom: 0, left: 100 }, 742, [255, 255, 255]],
+        [{ top: 0, right: 742, bottom: 495, left: 0 }, 100, [255, 0, 0]],
+      ] as const) {
+        let s: DocumentState = { pages: pagesFromSource(info) };
+        s = cropPages(s, [s.pages[0].id], crop);
+        // さらに右に回しても、切り抜いた範囲は中身と一緒に回る
+        const turned = rotatePages(s, [s.pages[0].id], 90);
+        for (const st of [s, turned]) {
+          const out = engine.open(await exportDocument(engine, st, new Map([["c", { bytes }]]), new Map()));
+          const g = pageGeometry(st.pages[0]);
+          expect(out.pageSize(0).width).toBeCloseTo(g.size.width, 0);
+          expect(out.pageSize(0).height).toBeCloseTo(g.size.height, 0);
+          // 元の左上（表示）付近の色
+          const [x, y] = st === s ? [10, 10] : [g.size.width - 10, 10];
+          expect(pixelAt(out, 0, x, y)).toEqual(color);
+          out.close();
+        }
+        expect(pageGeometry(s.pages[0]).size.width).toBeCloseTo(w, 0);
+      }
+    });
+
+    it("サイズ変更と組み合わせても、切り抜いた外側は余白に出ない", async () => {
+      const { bytes, info } = await redCornerPdf();
+      let s: DocumentState = { pages: pagesFromSource(info) };
+      // 赤のすぐ右（x 100〜200, y 0〜100）だけを残し、余白 50 で 300×300 に引き伸ばす
+      s = cropPages(s, [s.pages[0].id], { top: 0, right: 642, bottom: 495, left: 100 });
+      s = resizePages(s, [s.pages[0].id], { width: 300, height: 300, mode: "stretch", margins: { top: 50, right: 50, bottom: 50, left: 50 } });
+      const out = engine.open(await exportDocument(engine, s, new Map([["c", { bytes }]]), new Map()));
+      expect(pixelAt(out, 0, 25, 150)).toEqual([255, 255, 255]);
+      expect(pixelAt(out, 0, 55, 150)).toEqual([255, 255, 255]);
+      out.close();
+      // 比べ：赤を含めて残すと左端が赤くなる
+      let t: DocumentState = { pages: pagesFromSource(info) };
+      t = cropPages(t, [t.pages[0].id], { top: 0, right: 642, bottom: 495, left: 0 });
+      t = resizePages(t, [t.pages[0].id], { width: 300, height: 300, mode: "stretch", margins: { top: 50, right: 50, bottom: 50, left: 50 } });
+      const out2 = engine.open(await exportDocument(engine, t, new Map([["c", { bytes }]]), new Map()));
+      expect(pixelAt(out2, 0, 55, 150)).toEqual([255, 0, 0]);
+      expect(pixelAt(out2, 0, 25, 150)).toEqual([255, 255, 255]);
+      out2.close();
+    });
   });
 
   it("日本語テキストのオーバーレイ（複数行・色）", async () => {

@@ -83,6 +83,18 @@ try {
   check(true, "順番を入れ替えて結合して開く（102ページ）");
   await shot("2-opened");
 
+  // しおり：一覧から「第2章」をクリックすると 26ページ目へ
+  await page.getByTestId("tab-outline").click();
+  check((await page.getByTestId("outline-item").count()) === 6, "しおりの一覧が出る（章4つ・節2つ）");
+  await page.getByTestId("outline-item").filter({ hasText: "第2章" }).click();
+  const activeIndex = await page.evaluate(() => {
+    const s = window.__pdfForge.useEditor.getState();
+    return s.history.present.pages.findIndex((p) => p.id === s.activePageId);
+  });
+  check(activeIndex === 25, `しおりで 26ページ目に移動（${activeIndex + 1}）`);
+  await shot("2b-outline");
+  await page.getByRole("tab", { name: "ページ" }).click();
+
   // 範囲で選んで削除
   await page.getByTestId("range-input").fill("3-5");
   await page.getByTestId("range-input").press("Enter");
@@ -109,7 +121,7 @@ try {
   const paperSelect = page.locator(".modal select").first();
   await paperSelect.selectOption("custom");
   await page.getByLabel("単位").selectOption("inch");
-  const widthInch = await page.getByLabel(/^幅/).inputValue();
+  const widthInch = await page.locator(".modal").getByLabel(/^幅/).inputValue();
   check(widthInch === "8.27", `カスタム用紙の単位をインチにすると 210mm → ${widthInch}`);
   await paperSelect.selectOption("A4");
   await shot("3-resize-dialog");
@@ -117,7 +129,7 @@ try {
   check((await state()).pages[0].resized, "サイズ変更");
 
   // 他の PDF から一部のページだけを、指定した位置に挿入（landscape-2 の 2ページ目を 1ページ目の後ろへ）
-  const [chooser2] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: /PDFを挿入/ }).click()]);
+  const [chooser2] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("insert-menu").click().then(() => page.getByTestId("menu-insert-pdf").click())]);
   await chooser2.setFiles([join(fixtures, "landscape-2.pdf")]);
   await page.getByTestId("files-range").fill("2");
   await page.getByTestId("files-after").fill("1");
@@ -147,6 +159,42 @@ try {
   await page.locator(".page-list-grid").waitFor();
   await shot("5-grid");
   await page.getByTestId("toggle-view").click();
+
+  // 検索（「吾輩」は日本語の各ページに1つ。3ページ消したので 97件）
+  await page.keyboard.press("Control+f");
+  await page.getByTestId("search-input").fill("吾輩");
+  await page.getByTestId("search-input").press("Enter");
+  await page.waitForFunction(() => /件|見つかりません/.test(document.querySelector("[data-testid=search-status]")?.textContent ?? "") && !document.querySelector("[data-testid=search-status] small"), null, { timeout: 30000 });
+  const status = await page.getByTestId("search-status").textContent();
+  check(/\/ 97件$/.test(status), `文書内を検索してハイライト（${status}）`);
+  await page.getByTestId("search-next").click();
+  // 次の箇所のページが描かれるまで待つ
+  const moved = await page.locator(".search-hit.is-current").waitFor({ timeout: 5000 }).then(() => true, () => false);
+  const st2 = await page.getByTestId("search-status").textContent();
+  check(moved && st2.startsWith("2 /"), `次の箇所へ移る（${st2}）`);
+  await shot("4b-search");
+  await page.getByTestId("search-input").press("Escape");
+  check((await page.locator(".search-hit").count()) === 0, "検索を閉じるとハイライトが消える");
+
+  // 切り抜き（3ページ目の上を 20mm、左を 10mm 削る）
+  await page.getByTestId("thumb").nth(2).click();
+  await page.getByTestId("crop").click();
+  await page.getByTestId("crop-top").fill("20");
+  await page.getByTestId("crop-left").fill("10");
+  await shot("4c-crop-dialog");
+  await page.getByTestId("crop-ok").click();
+  const cropped = await page.evaluate(() => window.__pdfForge.useEditor.getState().history.present.pages[2].crop);
+  check(!!cropped && Math.round(cropped.top) === 57 && Math.round(cropped.left) === 28, `切り抜き（${JSON.stringify(cropped)}）`);
+
+  // ページの置き換え（4ページ目を letter-3.pdf の2ページ目に）
+  await page.getByTestId("thumb").nth(3).click();
+  const [chooser3] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("replace").click()]);
+  await chooser3.setFiles([join(fixtures, "letter-3.pdf")]);
+  await page.getByTestId("files-range").fill("2");
+  await shot("4d-replace-dialog");
+  await page.getByTestId("files-ok").click();
+  await page.getByText("1ページを1ページに置き換えました", { exact: false }).waitFor();
+  check((await state()).pages.length === 100, "4ページ目を別の PDF のページに置き換える（100ページのまま）");
 
   // ページ番号（「1 / 100」の書式）
   await page.getByTestId("decorate-menu").click();
@@ -203,6 +251,15 @@ try {
   const t2 = (await p2.getTextContent()).items.map((i) => i.str).join("");
   check(v2.width > v2.height && t2.includes("2"), `2ページ目は挿入した横長のページ（${t2.slice(0, 20)}）`);
   check(t2.includes("2 / 100") && t2.includes("社内資料 p.2") && t2.includes("DRAFT"), "ページ番号・ヘッダー・透かしが PDF に入っている");
+  const p3 = (await doc.getPage(3)).getViewport({ scale: 1 });
+  check(Math.round(p3.width) === 567 && Math.round(p3.height) === 785, `3ページ目は切り抜いた大きさ（${Math.round(p3.width)}×${Math.round(p3.height)}pt）`);
+  const p4 = await doc.getPage(4);
+  const v4 = p4.getViewport({ scale: 1 });
+  const t4 = (await p4.getTextContent()).items.map((i) => i.str).join("");
+  check(Math.round(v4.width) === 612 && t4.includes("Letter 2"), `4ページ目は置き換えた Letter のページ（${t4.slice(0, 16)}）`);
+  const outline = await doc.getOutline();
+  const titles = (outline ?? []).map((o) => o.title).join(",");
+  check(titles === "第1章,第2章,第3章,第4章" && outline[0].items.length === 2, `しおりを引き継いで保存（${titles}）`);
   const meta = await doc.getMetadata();
   check(meta.info.Title === "E2E テスト文書", `タイトルが入っている（${meta.info.Title}）`);
   const perms = await doc.getPermissions();
@@ -224,6 +281,14 @@ try {
   const part2 = await pdfjs.getDocument({ data: zip[names[1]], password: "pw123" }).promise;
   check(part2.numPages === 50 && (await part2.getMetadata()).info.Title === "E2E テスト文書", "分割した PDF にもパスワードと文書情報が付く");
   await part2.cleanup();
+
+  // しおりで分割（章ごとに4つ）
+  await page.getByTestId("export-menu").click();
+  await page.getByTestId("menu-split").click();
+  await page.getByTestId("split-mode-bookmark").check();
+  const [bmDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("split-ok").click()]);
+  const bmZip = unzipSync(new Uint8Array(readFileSync(await bmDl.path())));
+  check(Object.keys(bmZip).length === 4, `しおり（章）ごとに4つに分割（${Object.keys(bmZip).sort().join(", ")}）`);
 
   // 画像に書き出す（2ページを PNG で → ZIP、1ページを JPEG で → そのまま）
   await page.getByTestId("export-menu").click();

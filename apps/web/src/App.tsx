@@ -3,6 +3,7 @@ import { pageGeometry } from "@pdf-forge/core";
 import { Dialogs } from "./components/Dialogs";
 import { PageList } from "./components/PageList";
 import { Busy, Home, PropertiesPanel, Sidebar, StatusBar, Toasts } from "./components/Panels";
+import { SearchBar } from "./components/SearchBar";
 import { Toolbar } from "./components/Toolbar";
 import { Viewer, zoomStep } from "./components/Viewer";
 import { readDroppedFiles } from "./platform";
@@ -21,6 +22,7 @@ import {
   selectAll,
   shiftSelected,
 } from "./state/actions";
+import { openSearch, stepHit, useSearch } from "./state/search";
 import { getDoc, redo, undo, useDoc, useEditor, useIsDirty } from "./state/store";
 
 function isTyping(e: KeyboardEvent) {
@@ -48,6 +50,16 @@ function useShortcuts(setView: (v: "pages" | "grid") => void) {
       if (mod && key === "o") {
         e.preventDefault();
         void openWithDialog();
+        return;
+      }
+      if (mod && key === "f" && getDoc().pages.length) {
+        e.preventDefault();
+        openSearch();
+        return;
+      }
+      if (e.key === "F3" && useSearch.getState().searched) {
+        e.preventDefault();
+        stepHit(e.shiftKey ? -1 : 1);
         return;
       }
       if (isTyping(e)) return;
@@ -192,6 +204,7 @@ export function App() {
           <>
             {view === "pages" && <Sidebar />}
             <main className="main" aria-label={view === "pages" ? "本文" : "ページ整理"}>
+              {view === "pages" && <SearchBar />}
               {view === "pages" ? (
                 <Viewer />
               ) : (

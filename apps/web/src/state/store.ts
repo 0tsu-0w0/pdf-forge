@@ -33,6 +33,7 @@ export type Dialog =
   | { kind: "docProps" }
   | { kind: "exportImages" }
   | { kind: "split" }
+  | { kind: "crop" }
   | { kind: "password"; fileName: string; retry: boolean; resolve: (pw: string | null) => void }
   | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void }
   | ({ kind: "files"; resolve: (r: FilesResult | null) => void } & FilesRequest);
@@ -45,7 +46,11 @@ export interface FileItem {
   pageCount: number;
 }
 export interface FilesRequest {
-  mode: "open" | "insert";
+  mode: "open" | "insert" | "replace";
+  /** 置き換えのとき：置き換えるページの数と、その番号（表示用、例「3-4」） */
+  replace?: { count: number; label: string };
+  /** ページ範囲の初期値（ファイルが1つのとき） */
+  defaultRange?: string;
   items: FileItem[];
   /** 挿入のとき：今の文書のページ数と、既定の挿入位置（0始まり、この位置の前に入る） */
   docPages: number;
