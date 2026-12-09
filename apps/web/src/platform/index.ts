@@ -4,6 +4,7 @@
  */
 import { tauriPlatform } from "./tauri";
 import { webPlatform } from "./web";
+import type { FileKind } from "./files";
 
 /** 上書き保存先 */
 export type SaveTarget =
@@ -25,7 +26,7 @@ export interface Platform {
   pickPdfs(multiple: boolean): Promise<PickedFile[]>;
   pickImages(): Promise<PickedFile[]>;
   /** 名前を付けて保存。キャンセル時は null */
-  saveAs(bytes: Uint8Array, suggestedName: string): Promise<SaveTarget | null | "downloaded">;
+  saveAs(bytes: Uint8Array, suggestedName: string, kind?: FileKind): Promise<SaveTarget | null | "downloaded">;
   overwrite(bytes: Uint8Array, target: SaveTarget): Promise<void>;
 }
 
@@ -33,4 +34,4 @@ export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in
 
 export const platform: Platform = isTauri ? tauriPlatform : webPlatform;
 
-export { mimeFromName, readDroppedFiles } from "./files";
+export { FILE_KINDS, mimeFromName, readDroppedFiles, type FileKind } from "./files";

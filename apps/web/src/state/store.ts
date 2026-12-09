@@ -11,6 +11,8 @@ import {
   commit as commitHistory,
   createHistory,
   EMPTY_DOCUMENT,
+  formatDate,
+  type DecorationContext,
   redo as redoHistory,
   undo as undoHistory,
   type DocumentState,
@@ -25,6 +27,12 @@ export type Tool = "select" | "text";
 export type Dialog =
   | { kind: "resize" }
   | { kind: "blank" }
+  | { kind: "pageNumbers" }
+  | { kind: "headerFooter" }
+  | { kind: "watermark" }
+  | { kind: "docProps" }
+  | { kind: "exportImages" }
+  | { kind: "split" }
   | { kind: "password"; fileName: string; retry: boolean; resolve: (pw: string | null) => void }
   | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void }
   | ({ kind: "files"; resolve: (r: FilesResult | null) => void } & FilesRequest);
@@ -142,6 +150,11 @@ export const useEditor = create<EditorState>(() => ({
 }));
 
 export const getDoc = () => useEditor.getState().history.present;
+
+/** ページ番号・ヘッダーの {date} {file}（画面のプレビューと書き出しで同じ値を使う） */
+export function decorationContext(fileName = useEditor.getState().fileName): DecorationContext {
+  return { date: formatDate(new Date()), fileName };
+}
 export const useDoc = () => useEditor((s) => s.history.present);
 export const useIsDirty = () => useEditor((s) => s.history.present !== s.savedState && s.history.present.pages.length > 0);
 export const useCanUndo = () => useEditor((s) => canUndo(s.history));

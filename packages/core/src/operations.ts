@@ -1,6 +1,7 @@
 /**
  * 文書の編集操作。すべて純粋関数で、新しい DocumentState を返す（元の state は変更しない）。
  */
+import { decorationImages } from "./decorations";
 import {
   addRotation,
   mapPointBetweenGeometries,
@@ -8,6 +9,7 @@ import {
   rotatePoint,
   ZERO_MARGINS,
 } from "./geometry";
+import type { Decorations } from "./decorations";
 import type {
   Align,
   AlignValue,
@@ -73,12 +75,12 @@ export function imagePage(
 
 export function insertPages(state: DocumentState, at: number, pages: PageRef[]): DocumentState {
   const i = Math.max(0, Math.min(at, state.pages.length));
-  return { pages: [...state.pages.slice(0, i), ...pages, ...state.pages.slice(i)] };
+  return { ...state, pages: [...state.pages.slice(0, i), ...pages, ...state.pages.slice(i)] };
 }
 
 export function deletePages(state: DocumentState, ids: Iterable<string>): DocumentState {
   const set = new Set(ids);
-  return { pages: state.pages.filter((p) => !set.has(p.id)) };
+  return { ...state, pages: state.pages.filter((p) => !set.has(p.id)) };
 }
 
 /**
@@ -92,12 +94,12 @@ export function movePages(state: DocumentState, ids: Iterable<string>, beforeId:
   const rest = state.pages.filter((p) => !set.has(p.id));
   const at = beforeId === null ? rest.length : rest.findIndex((p) => p.id === beforeId);
   if (at < 0) return state;
-  return { pages: [...rest.slice(0, at), ...moving, ...rest.slice(at)] };
+  return { ...state, pages: [...rest.slice(0, at), ...moving, ...rest.slice(at)] };
 }
 
 function mapPages(state: DocumentState, ids: Iterable<string>, fn: (p: PageRef) => PageRef): DocumentState {
   const set = new Set(ids);
-  return { pages: state.pages.map((p) => (set.has(p.id) ? fn(p) : p)) };
+  return { ...state, pages: state.pages.map((p) => (set.has(p.id) ? fn(p) : p)) };
 }
 
 /** 回転。追加したテキスト・画像は、ページと一緒に位置だけ回す（向きは正立のまま） */
@@ -151,6 +153,14 @@ function rotateAlign(a: Align, delta: Rotation): Align {
     default:
       return a;
   }
+}
+
+/** ページ全体への付加（ページ番号・ヘッダー／フッター・透かし）を変える。undefined で外す */
+export function setDecoration<K extends keyof Decorations>(state: DocumentState, key: K, spec: Decorations[K] | undefined): DocumentState {
+  const decorations = { ...state.decorations };
+  if (spec === undefined) delete decorations[key];
+  else decorations[key] = spec;
+  return { ...state, decorations };
 }
 
 /** 複製。それぞれのページの直後に入れる */
@@ -215,7 +225,7 @@ export function removeOverlay(state: DocumentState, pageId: string, overlayId: s
 /** 指定したページだけの文書（抽出用） */
 export function pickPages(state: DocumentState, ids: Iterable<string>): DocumentState {
   const set = new Set(ids);
-  return { pages: state.pages.filter((p) => set.has(p.id)) };
+  return { ...state, pages: state.pages.filter((p) => set.has(p.id)) };
 }
 
 /** 文書が参照している元ファイル・画像の id */
@@ -226,5 +236,6 @@ export function referencedResources(state: DocumentState): { sources: Set<string
     if (p.content.kind === "pdf") sources.add(p.content.sourceId);
     for (const o of p.overlays) if (o.type === "image") images.add(o.imageId);
   }
+  for (const id of decorationImages(state)) images.add(id);
   return { sources, images };
 }

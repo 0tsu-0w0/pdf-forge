@@ -160,6 +160,7 @@ function TextItem({
       // 寸法の更新は履歴に積まない（見た目は変わらないため）
       useEditor.setState((s) => {
         const present = {
+          ...s.history.present,
           pages: s.history.present.pages.map((p) =>
             p.id === page.id
               ? { ...p, overlays: p.overlays.map((x) => (x.id === o.id ? { ...x, width: w, height: h } : x)) }

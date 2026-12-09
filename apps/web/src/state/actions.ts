@@ -28,10 +28,12 @@ import {
   type ResizeSpec,
   type Size,
   type SourceInfo,
+  type DocumentMetadata,
   type TextOverlay,
 } from "@pdf-forge/core";
 import { registerImageUrl } from "../lib/image-urls";
 import { forgetSources, pdf } from "../lib/pdf-client";
+import type { ImageExportOptions, Packed } from "../worker/pdf.worker";
 import * as Comlink from "comlink";
 import { platform, type PickedFile } from "../platform";
 import {
@@ -44,6 +46,7 @@ import {
   useEditor,
   withBusy,
   askFiles,
+  decorationContext,
   type BusyTask,
   type FilesResult,
 } from "./store";
@@ -130,7 +133,7 @@ async function openPdf(file: PickedFile) {
     const r = await pdf.openSource(file.bytes, file.name, password);
     if (r.ok) {
       useEditor.setState((s) => ({ sources: { ...s.sources, [r.source.id]: r.source } }));
-      return r.source;
+      return { source: r.source, encrypted: r.encrypted, metadata: r.metadata, password: password ?? "" };
     }
     if (r.reason !== "password") throw new Error(`${file.name}：${r.message}`);
     const pw = await askPassword(file.name, attempt > 0);
@@ -140,15 +143,16 @@ async function openPdf(file: PickedFile) {
 }
 
 async function imageToPage(file: PickedFile): Promise<PageRef> {
-  const info = await pdf.addImage(file.bytes, file.mime);
-  registerImageUrl(info.id, file.bytes, file.mime);
-  useEditor.setState((s) => ({ images: { ...s.images, [info.id]: info } }));
+  const info = await registerImage(file);
   const paper = orient(PAPER_SIZES.A4, info.width > info.height ? "landscape" : "portrait");
   return imagePage(info.id, info, paper, 0);
 }
 
 /** 読み込んだファイル（PDF は元ファイルとして Worker に登録済み、画像は1ページ分） */
-type Loaded = { key: string; file: PickedFile } & ({ kind: "pdf"; source: SourceInfo } | { kind: "image"; page: PageRef });
+type Loaded = { key: string; file: PickedFile } & (
+  | { kind: "pdf"; source: SourceInfo; encrypted: boolean; metadata: DocumentMetadata; password: string }
+  | { kind: "image"; page: PageRef }
+);
 
 /** ファイルを順に読み込む。途中で中止・失敗したら、読み込んだ元ファイルを解放する */
 async function loadFiles(files: PickedFile[], task: BusyTask): Promise<Loaded[]> {
@@ -161,8 +165,8 @@ async function loadFiles(files: PickedFile[], task: BusyTask): Promise<Loaded[]>
       task.progress(i, files.length);
       const key = `f${i}`;
       if (isPdf(f)) {
-        const source = await openPdf(f);
-        if (source) loaded.push({ key, file: f, kind: "pdf", source });
+        const opened = await openPdf(f);
+        if (opened) loaded.push({ key, file: f, kind: "pdf", ...opened });
       } else if (isImage(f)) {
         loaded.push({ key, file: f, kind: "image", page: await imageToPage(f) });
       } else skipped.push(f.name);
@@ -236,6 +240,12 @@ export async function openAsNew(files: PickedFile[]) {
       if (!r) return;
       const { pages, used } = r;
       const doc: DocumentState = { pages };
+      // 1つの PDF を開いたときは、文書情報とパスワード保護を引き継ぐ（保存しても保護が外れないように）
+      const first = used[0];
+      if (used.length === 1 && first.kind === "pdf") {
+        doc.metadata = first.metadata;
+        if (first.encrypted) doc.security = { userPassword: first.password, ownerPassword: "", allowPrint: true, allowCopy: true };
+      }
       // 1つのPDFをそのまま開いた状態は「保存済み」で、上書き保存できる。結合・画像から作った場合は未保存
       const single = used.length === 1 && used[0].kind === "pdf" && pages.length === used[0].source.pageCount;
       await releaseSources(before);
@@ -438,6 +448,20 @@ export function addTextAt(pageId: string, x: number, y: number) {
   });
 }
 
+async function registerImage(file: PickedFile) {
+  const info = await pdf.addImage(file.bytes, file.mime);
+  registerImageUrl(info.id, file.bytes, file.mime);
+  useEditor.setState((s) => ({ images: { ...s.images, [info.id]: info } }));
+  return info;
+}
+
+/** 画像を1つ選んで読み込む（透かしなど、ページに直接置かない用途） */
+export async function loadImageResource() {
+  const files = await platform.pickImages();
+  if (!files.length) return null;
+  return withBusy("画像を読み込んでいます…", () => registerImage(files[0]));
+}
+
 export async function addImageToActivePage() {
   const pageId = useEditor.getState().activePageId;
   if (!pageId) return toast("画像を置くページを選んでください", "error");
@@ -447,9 +471,7 @@ export async function addImageToActivePage() {
     const page = getDoc().pages.find((p) => p.id === pageId);
     if (!page) return;
     const { size } = pageGeometry(page);
-    const info = await pdf.addImage(files[0].bytes, files[0].mime);
-    registerImageUrl(info.id, files[0].bytes, files[0].mime);
-    useEditor.setState((s) => ({ images: { ...s.images, [info.id]: info } }));
+    const info = await registerImage(files[0]);
     // ページの半分の幅に収まる大きさで中央に置く
     const s = Math.min((size.width * 0.5) / info.width, (size.height * 0.5) / info.height, 1);
     const w = info.width * s;
@@ -469,17 +491,58 @@ export function deleteOverlay(pageId: string, overlayId: string) {
 
 // ---------- 保存 ----------
 
-async function exportDoc(doc: DocumentState, title: string, task: BusyTask) {
-  if (!doc.pages.length) throw new Error("ページがありません");
+/** 書き出しの処理を、Busy の中止ボタンと進み具合につなぐ */
+async function cancellableExport<T>(task: BusyTask, fn: (onProgress: (done: number, total: number) => void) => Promise<T>): Promise<T> {
   const onAbort = () => void pdf.cancelExport();
   task.signal.addEventListener("abort", onAbort);
   try {
-    const bytes = await pdf.export(doc, title, Comlink.proxy((done: number, total: number) => task.progress(done, total)));
+    const r = await fn(Comlink.proxy((done: number, total: number) => task.progress(done, total)));
     task.check();
-    return bytes;
+    return r;
   } finally {
     task.signal.removeEventListener("abort", onAbort);
   }
+}
+
+async function exportDoc(doc: DocumentState, title: string, task: BusyTask) {
+  if (!doc.pages.length) throw new Error("ページがありません");
+  return cancellableExport(task, (p) => pdf.export(doc, { title, decorationContext: decorationContext() }, p));
+}
+
+const baseFileName = () => useEditor.getState().fileName || "document";
+
+async function savePacked(r: Packed, task: BusyTask, what: string) {
+  task.lock();
+  const saved = await platform.saveAs(r.bytes, r.name, r.kind);
+  if (saved) toast(r.kind === "zip" ? `${r.count}個の${what}を ZIP にまとめて書き出しました` : `${what}を書き出しました`);
+}
+
+/** ページを画像として書き出す（複数なら ZIP） */
+export async function exportImages(opts: Omit<ImageExportOptions, "baseName">) {
+  const s = useEditor.getState();
+  await withBusy(
+    "画像に書き出しています…",
+    async (task) => {
+      const r = await cancellableExport(task, (p) =>
+        pdf.exportImages(s.history.present, { title: s.fileName, decorationContext: decorationContext() }, { ...opts, baseName: baseFileName() }, p),
+      );
+      await savePacked(r, task, "画像");
+    },
+    { cancellable: true },
+  );
+}
+
+/** ページの組ごとの PDF に分けて書き出す（ZIP） */
+export async function splitDocumentToFiles(parts: number[][]) {
+  const s = useEditor.getState();
+  await withBusy(
+    "分割しています…",
+    async (task) => {
+      const r = await cancellableExport(task, (p) => pdf.split(s.history.present, { title: s.fileName, decorationContext: decorationContext() }, parts, baseFileName(), p));
+      await savePacked(r, task, "PDF");
+    },
+    { cancellable: true },
+  );
 }
 
 export async function save() {

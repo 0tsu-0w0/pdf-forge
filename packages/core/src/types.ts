@@ -6,6 +6,7 @@
  *
  * 単位はすべて pt（1/72 インチ）。座標は「表示されている向きのページ」の左上を原点、下向きを +y とする。
  */
+import type { Decorations } from "./decorations";
 
 /** 時計回りの回転角 */
 export type Rotation = 0 | 90 | 180 | 270;
@@ -107,6 +108,28 @@ export interface PageRef {
 
 export interface DocumentState {
   pages: PageRef[];
+  /** ページ全体への付加（ページ番号・ヘッダー／フッター・透かし） */
+  decorations?: Decorations;
+  /** 文書情報（保存時に書き込む） */
+  metadata?: DocumentMetadata;
+  /** パスワード保護（null または省略で保護しない） */
+  security?: SecuritySpec | null;
+}
+
+export interface DocumentMetadata {
+  title?: string;
+  author?: string;
+  subject?: string;
+  keywords?: string;
+}
+
+export interface SecuritySpec {
+  /** 開くときのパスワード（空なら誰でも開ける） */
+  userPassword: string;
+  /** 権限を変えるためのパスワード（空なら userPassword と同じ） */
+  ownerPassword: string;
+  allowPrint: boolean;
+  allowCopy: boolean;
 }
 
 /** 開いた元ファイルの情報（取り消しの対象外。開いている間は不変） */

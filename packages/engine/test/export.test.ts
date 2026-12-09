@@ -13,11 +13,12 @@ import {
   pagesFromSource,
   resizePages,
   rotatePages,
+  setDecoration,
   type DocumentState,
   type PageRef,
   type SourceInfo,
 } from "@pdf-forge/core";
-import { exportDocument, ExportAbortedError, FontSubsetter, PasswordError, PdfiumEngine, type ExportImage } from "../src";
+import { exportDocument, splitDocument, ExportAbortedError, permissionBits, FontSubsetter, PasswordError, PdfiumEngine, type ExportImage } from "../src";
 
 const require = createRequire(import.meta.url);
 const A4 = PAPER_SIZES.A4;
@@ -194,6 +195,24 @@ describe("exportDocument", () => {
     re.close();
   });
 
+  it("分割：ページの組ごとの PDF に、文書情報とパスワードを付けて分ける", async () => {
+    const src = makePdf("S", [A4, A4, LETTER, A4, A4]);
+    const info = sourceInfo("s", src);
+    const state = { pages: pagesFromSource(info), metadata: { author: "作成者" }, security: { userPassword: "pw", ownerPassword: "", allowPrint: true, allowCopy: true } };
+    const whole = await exportDocument(engine, state, new Map([["s", { bytes: src }]]), new Map(), { security: null });
+    const parts = await splitDocument(engine, whole, [[0, 1], [2, 3, 4]], state, { title: "分割" });
+    expect(parts).toHaveLength(2);
+    expect(() => engine.open(parts[0])).toThrow(PasswordError);
+    const a = engine.open(parts[0], "pw");
+    const b = engine.open(parts[1], "pw");
+    expect([a.pageCount, b.pageCount]).toEqual([2, 3]);
+    expect(b.extractText(0)).toContain("S-3");
+    expect(a.getMeta("Author")).toBe("作成者");
+    expect(a.getMeta("Title")).toBe("分割");
+    a.close();
+    b.close();
+  });
+
   it("進み具合を知らせ、中止できる", async () => {
     const pages = Array.from({ length: 300 }, () => blankPage(A4));
     const seen: number[] = [];
@@ -221,5 +240,82 @@ describe("exportDocument", () => {
     });
     await expect(p).rejects.toBeInstanceOf(ExportAbortedError);
     expect(calls).toBeGreaterThan(0);
+  });
+
+  describe("ページ全体への付加・文書情報・パスワード", () => {
+    const font = () => ({ bytes: fontBytes, subsetter });
+    const ctx = { date: "2026/12/09", fileName: "見積書" };
+
+    it("ページ番号とヘッダーが範囲どおりに入り、中央揃え・右揃えになる", async () => {
+      const src = makePdf("N", [A4, A4, A4]);
+      let s: DocumentState = { pages: pagesFromSource(sourceInfo("n", src)) };
+      s = setDecoration(s, "pageNumbers", { position: "bottom-center", format: "n/total", start: 1, range: "2-", fontSize: 12, margin: 20, color: "#000000" });
+      s = setDecoration(s, "headerFooter", { texts: { "top-right": "{file} {date}" }, range: "", fontSize: 10, margin: 20, color: "#000000" });
+      const out = engine.open(await exportDocument(engine, s, new Map([["n", { bytes: src }]]), new Map(), { font: font(), decorationContext: ctx }));
+      expect(out.extractText(0)).not.toContain("/ 2");
+      expect(out.extractText(1)).toContain("1 / 2");
+      expect(out.extractText(2)).toContain("2 / 2");
+      expect(out.extractText(0)).toContain("見積書 2026/12/09");
+      // ページ番号は下端中央（中心の左右に文字がある）、ヘッダーは右端の余白の内側で終わる
+      const { width, height, rgba } = out.render(1, 1);
+      const dark = (x: number, y: number) => rgba[(y * width + x) * 4] < 128;
+      const row = Math.round(height - 20 - 4);
+      const xs = Array.from({ length: width }, (_, x) => x).filter((x) => dark(x, row));
+      expect(xs.length).toBeGreaterThan(0);
+      expect((Math.min(...xs) + Math.max(...xs)) / 2).toBeCloseTo(width / 2, -1);
+      const hrow = 20 + 5;
+      const hx = Array.from({ length: width }, (_, x) => x).filter((x) => dark(x, hrow));
+      expect(Math.max(...hx)).toBeLessThanOrEqual(width - 20 + 1);
+      expect(Math.max(...hx)).toBeGreaterThan(width - 30);
+      out.close();
+    });
+
+    it("透かし：半透明・回転したページでも表示の中央", async () => {
+      const src = makePdf("W", [{ width: 400, height: 300 }]);
+      let s: DocumentState = { pages: pagesFromSource(sourceInfo("w", src)) };
+      s = rotatePages(s, [s.pages[0].id], 90);
+      s = setDecoration(s, "watermark", {
+        content: { kind: "image", imageId: "red", width: 100, height: 100 },
+        opacity: 0.25,
+        angle: 0,
+        align: { x: 0.5, y: 0.5 },
+        margin: 0,
+        range: "",
+      });
+      const out = engine.open(await exportDocument(engine, s, new Map([["w", { bytes: src }]]), new Map([["red", red]])));
+      const size = out.pageSize(0);
+      expect(size.width).toBeCloseTo(300, 0);
+      const [r, g, b] = pixelAt(out, 0, size.width / 2, size.height / 2);
+      expect(r).toBe(255);
+      expect(g).toBeGreaterThan(170); // 赤を 25% で重ねた薄い赤
+      expect(g).toBeLessThan(215);
+      expect(b).toBe(g);
+      expect(pixelAt(out, 0, size.width / 2 - 55, size.height / 2)).toEqual([255, 255, 255]);
+      out.close();
+    });
+
+    it("文書情報とパスワード（印刷・コピーを禁止）", async () => {
+      const s: DocumentState = { pages: [blankPage(A4)] };
+      const bytes = await exportDocument(engine, s, new Map(), new Map(), {
+        metadata: { title: "見積書", author: "山田", subject: "件名", keywords: "a, b" },
+        security: { userPassword: "open", ownerPassword: "owner", allowPrint: false, allowCopy: false },
+      });
+      expect(() => engine.open(bytes)).toThrow(PasswordError);
+      const out = engine.open(bytes, "open");
+      expect(out.isEncrypted).toBe(true);
+      expect(out.getMeta("Title")).toBe("見積書");
+      expect(out.getMeta("Author")).toBe("山田");
+      expect(out.getMeta("Keywords")).toBe("a, b");
+      const p = out.permissions;
+      expect(p & 4).toBe(0);
+      expect(p & 16).toBe(0);
+      out.close();
+      expect(permissionBits({ allowPrint: true, allowCopy: true })).toBe(-4);
+
+      // パスワードなしで保存すれば保護が外れる
+      const plain = engine.open(await exportDocument(engine, s, new Map(), new Map()));
+      expect(plain.isEncrypted).toBe(false);
+      plain.close();
+    });
   });
 });

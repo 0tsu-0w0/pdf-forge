@@ -13,11 +13,19 @@ import {
   invert,
   IDENTITY,
   pageGeometry,
+  decorationChars,
+  decorationItems,
+  formatDate,
   parseHexColor,
+  rotate,
   scale,
   textBaselines,
   translate,
+  type DecorationContext,
+  type DecorationItem,
+  type DocumentMetadata,
   type DocumentState,
+  type SecuritySpec,
   type Matrix,
   type PageRef,
 } from "@pdf-forge/core";
@@ -42,6 +50,20 @@ export interface ExportOptions {
   onProgress?: (done: number, total: number) => void;
   /** 中止の合図。中止されたら AbortError を投げる */
   signal?: AbortSignal;
+  /** ページ番号・ヘッダーの {date} {file} に入れる値（画面のプレビューと同じものを渡す） */
+  decorationContext?: DecorationContext;
+  /** 文書情報。文書（state.metadata）・title より優先 */
+  metadata?: DocumentMetadata;
+  /** パスワード保護。省略時は文書（state.security）の設定 */
+  security?: SecuritySpec | null;
+}
+
+/** PDF の権限ビット（P 値）。印刷は bit3 と bit12、内容のコピーは bit5 */
+export function permissionBits(s: Pick<SecuritySpec, "allowPrint" | "allowCopy">): number {
+  let p = -4;
+  if (!s.allowPrint) p &= ~(4 | 2048);
+  if (!s.allowCopy) p &= ~16;
+  return p;
 }
 
 /** 長い書き出しの途中で、ほかの処理（中止の合図など）を受け付けるための間隔（ミリ秒） */
@@ -77,6 +99,7 @@ export async function exportDocument(
   };
 
   const pageCount = state.pages.length;
+  const ctx: DecorationContext = options.decorationContext ?? { date: formatDate(new Date()), fileName: options.title ?? "" };
   let lastYield = performance.now();
   const checkpoint = async (done: number, force = false) => {
     if (!force && performance.now() - lastYield < YIELD_INTERVAL) return;
@@ -88,7 +111,7 @@ export async function exportDocument(
 
   try {
     if (options.signal?.aborted) throw new ExportAbortedError();
-    const font = loadFontIfNeeded(out, state, options);
+    const font = loadFontIfNeeded(out, state, options, ctx);
 
     for (let i = 0; i < pageCount; i++) {
       await checkpoint(i);
@@ -124,10 +147,12 @@ export async function exportDocument(
       }
 
       if (page.overlays.length) placeOverlays(out, i, page, g.size.height, userFromDisplay, images, font);
+      const items = decorationItems(state, i, ctx);
+      if (items.length) placeDecorations(out, i, items, g.size.height, userFromDisplay, images, font);
     }
 
     await checkpoint(pageCount, true);
-    if (options.title) out.setTitle(options.title);
+    applyDocInfo(out, state, options);
     return out.save();
   } finally {
     out.close();
@@ -136,19 +161,97 @@ export async function exportDocument(
   }
 }
 
+/** 文書情報とパスワード保護を付ける（options が文書の設定より優先） */
+export function applyDocInfo(out: PdfDocument, state: DocumentState, options: Pick<ExportOptions, "title" | "metadata" | "security"> = {}): void {
+  const meta = { title: options.title, ...dropEmpty(state.metadata), ...dropEmpty(options.metadata) };
+  if (meta.title) out.setMeta("Title", meta.title);
+  if (meta.author) out.setMeta("Author", meta.author);
+  if (meta.subject) out.setMeta("Subject", meta.subject);
+  if (meta.keywords) out.setMeta("Keywords", meta.keywords);
+  const sec = options.security !== undefined ? options.security : state.security;
+  if (sec && (sec.userPassword || sec.ownerPassword)) {
+    if (!out.setEncryption(sec.userPassword, sec.ownerPassword || sec.userPassword, permissionBits(sec))) {
+      throw new Error("パスワードを設定できませんでした");
+    }
+  }
+}
+
+/**
+ * 書き出した PDF（パスワードなし）を、ページの組ごとの PDF に分ける。
+ * 文書情報とパスワード保護は state（と options）の設定をそれぞれに付ける。
+ */
+export async function splitDocument(
+  engine: PdfiumEngine,
+  pdf: Uint8Array,
+  parts: number[][],
+  state: DocumentState,
+  options: Pick<ExportOptions, "title" | "metadata" | "security" | "signal" | "onProgress"> = {},
+): Promise<Uint8Array[]> {
+  const src = engine.open(pdf);
+  try {
+    const result: Uint8Array[] = [];
+    for (const [k, pages] of parts.entries()) {
+      if (options.signal?.aborted) throw new ExportAbortedError();
+      const out = engine.createEmpty();
+      try {
+        out.importPages(src, pages);
+        applyDocInfo(out, state, options);
+        result.push(out.save());
+      } finally {
+        out.close();
+      }
+      options.onProgress?.(k + 1, parts.length);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    return result;
+  } finally {
+    src.close();
+  }
+}
+
+function dropEmpty<T extends object>(o: T | undefined): Partial<T> {
+  return Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => typeof v === "string" && v.trim())) as Partial<T>;
+}
+
 /** 回転なしのページ座標 → 表示座標（y上向き） */
 function displayFromUser(box: { left: number; bottom: number; right: number; top: number }, rotation: 0 | 90 | 180 | 270): Matrix {
   return compose(translate(-box.left, -box.bottom), displayRotation(rotation, box.right - box.left, box.top - box.bottom));
 }
 
-function loadFontIfNeeded(out: PdfDocument, state: DocumentState, options: ExportOptions): number | null {
-  let chars = "";
+function loadFontIfNeeded(out: PdfDocument, state: DocumentState, options: ExportOptions, ctx: DecorationContext): number | null {
+  let chars = decorationChars(state, ctx);
   for (const p of state.pages) for (const o of p.overlays) if (o.type === "text") chars += o.text;
   chars = chars.replace(/\s/g, "");
   if (!chars) return null;
   if (!options.font) throw new Error("テキストを書き出すためのフォントがありません");
   const subset = options.font.subsetter.subset(options.font.bytes, chars + " ");
   return out.loadFont(subset);
+}
+
+function placeDecorations(
+  out: PdfDocument,
+  index: number,
+  items: DecorationItem[],
+  pageHeight: number,
+  userFromDisplay: Matrix,
+  images: ReadonlyMap<string, ExportImage>,
+  font: number | null,
+) {
+  out.editPage(index, (e) => {
+    for (const it of items) {
+      // (x, y) を中心に回す。表示座標は y 下向きなので、y 上向きに直してから回す
+      const place = chain(rotate(it.angle), translate(it.x, pageHeight - it.y), userFromDisplay);
+      if (it.kind === "text") {
+        if (font === null) continue;
+        const w = out.measureText(font, it.text, it.fontSize);
+        e.addText(font, it.text, it.fontSize, compose(translate(-w * it.align, -it.baselineShift), place), parseHexColor(it.color), it.opacity);
+      } else {
+        const img = images.get(it.imageId);
+        if (!img) throw new Error(`画像 ${it.imageId} が見つかりません`);
+        e.addImage(img.bytes, img.kind, chain(scale(it.width, it.height), translate(-it.width / 2, -it.height / 2), place), it.opacity);
+      }
+    }
+  });
 }
 
 function placeOverlays(

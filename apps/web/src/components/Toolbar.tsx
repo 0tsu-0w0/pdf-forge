@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   addImageToActivePage,
   deleteSelected,
@@ -50,6 +50,97 @@ function Btn({
   );
 }
 
+export interface MenuItem {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  testId?: string;
+  /** 設定済みの印 */
+  checked?: boolean;
+}
+
+/** ボタンを押すと下に開く項目の一覧 */
+function Menu({ label, icon, items, disabled, testId }: { label: string; icon: ReactNode; items: MenuItem[]; disabled?: boolean; testId?: string }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ top: 0, left: 0 });
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [open]);
+  const focusItem = (delta: number) => {
+    const list = [...(ref.current?.querySelectorAll<HTMLButtonElement>(".menu-item:not(:disabled)") ?? [])];
+    const i = list.indexOf(document.activeElement as HTMLButtonElement);
+    list[(i + delta + list.length) % list.length]?.focus();
+  };
+  return (
+    <div
+      className="menu-wrap"
+      ref={ref}
+      onKeyDown={(e) => {
+        if (!open) return;
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          setOpen(false);
+          ref.current?.querySelector<HTMLButtonElement>(".tool-btn")?.focus();
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          focusItem(1);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          focusItem(-1);
+        }
+      }}
+    >
+      <button
+        className={`tool-btn ${open ? "is-pressed" : ""}`}
+        onClick={(e) => {
+          // ツールバーは横にスクロールするので、メニューは画面に対して置く
+          const r = e.currentTarget.getBoundingClientRect();
+          setPos({ top: r.bottom + 4, left: Math.min(r.left, window.innerWidth - 240) });
+          setOpen(!open);
+        }}
+        disabled={disabled}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={label}
+        data-testid={testId}
+      >
+        <span className="tool-icon" aria-hidden>
+          {icon}
+        </span>
+        <span className="tool-label">{label} ▾</span>
+      </button>
+      {open && (
+        <div className="menu" role="menu" aria-label={label} style={pos}>
+          {items.map((it) => (
+            <button
+              key={it.label}
+              role="menuitem"
+              className="menu-item"
+              disabled={it.disabled}
+              data-testid={it.testId}
+              onClick={() => {
+                setOpen(false);
+                it.onClick();
+              }}
+            >
+              <span className="menu-check" aria-hidden>
+                {it.checked ? "✓" : ""}
+              </span>
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const Group = ({ label, children }: { label: string; children: ReactNode }) => (
   <div className="tool-group" role="group" aria-label={label}>
     {children}
@@ -85,6 +176,8 @@ const icons = {
   fit: <I d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" />,
   grid: <I d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />,
   pages: <I d="M7 3h10v8H7zM7 13h10v8H7z" />,
+  stamp: <I d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM9 17h6M10 7h4M12 7v6" />,
+  props: <I d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" />,
 };
 
 export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v: "pages" | "grid") => void }) {
@@ -104,6 +197,8 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
     useEditor.setState({ zoom: Math.max(0.1, (el.clientWidth - 64) / (widest * PX_PER_PT_AT_100)) });
   };
 
+  const decorations = doc.decorations ?? {};
+  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages") => useEditor.setState({ dialog: { kind } });
   const target = selCount > 1 ? `${selCount}ページ` : "ページ";
 
   return (
@@ -130,7 +225,31 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
         <Btn label="前へ" icon={icons.up} onClick={() => shiftSelected(-1)} disabled={!hasTarget} shortcut="Alt+↑" />
         <Btn label="後ろへ" icon={icons.down} onClick={() => shiftSelected(1)} disabled={!hasTarget} shortcut="Alt+↓" />
         <Btn label="サイズ変更" icon={icons.resize} onClick={() => useEditor.setState({ dialog: { kind: "resize" } })} disabled={!hasDoc} testId="resize" />
-        <Btn label="抜き出し" icon={icons.extract} onClick={extractSelected} disabled={!hasTarget} />
+      </Group>
+      <Group label="文書">
+        <Menu
+          label="ページに付加"
+          icon={icons.stamp}
+          disabled={!hasDoc}
+          testId="decorate-menu"
+          items={[
+            { label: "ページ番号…", onClick: () => openDialog("pageNumbers"), checked: !!decorations.pageNumbers, testId: "menu-page-numbers" },
+            { label: "ヘッダーとフッター…", onClick: () => openDialog("headerFooter"), checked: !!decorations.headerFooter, testId: "menu-header-footer" },
+            { label: "透かし…", onClick: () => openDialog("watermark"), checked: !!decorations.watermark, testId: "menu-watermark" },
+          ]}
+        />
+        <Menu
+          label="書き出し"
+          icon={icons.extract}
+          disabled={!hasDoc}
+          testId="export-menu"
+          items={[
+            { label: `選んだ${target}を抜き出す…`, onClick: extractSelected, disabled: !hasTarget },
+            { label: "PDFを分割…", onClick: () => openDialog("split"), disabled: doc.pages.length < 2, testId: "menu-split" },
+            { label: "画像に書き出す…", onClick: () => openDialog("exportImages"), testId: "menu-images" },
+          ]}
+        />
+        <Btn label="文書の設定" icon={icons.props} onClick={() => openDialog("docProps")} disabled={!hasDoc} testId="doc-props" />
       </Group>
       <Group label="書き込み">
         <Btn

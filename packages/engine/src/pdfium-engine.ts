@@ -101,12 +101,16 @@ export class PdfiumEngine {
   };
 }
 
+export type MetaKey = "Title" | "Author" | "Subject" | "Keywords" | "Creator" | "Producer";
+
+const alpha = (opacity: number) => Math.round(Math.max(0, Math.min(1, opacity)) * 255);
+
 /** 1ページへの書き込み（終わったら GenerateContent してから閉じる） */
 export interface PageEditor {
   /** テキストを1行置く。matrix はテキストの原点（ベースライン左端）→ページ座標 */
-  addText(font: number, text: string, fontSize: number, matrix: PdfMatrix, rgb: [number, number, number]): void;
+  addText(font: number, text: string, fontSize: number, matrix: PdfMatrix, rgb: [number, number, number], opacity?: number): void;
   /** 画像を置く。matrix は単位正方形（0〜1）→ページ座標 */
-  addImage(bytes: Uint8Array, kind: "png" | "jpeg", matrix: PdfMatrix): void;
+  addImage(bytes: Uint8Array, kind: "png" | "jpeg", matrix: PdfMatrix, opacity?: number): void;
   /** 別文書のページをフォームXObjectとして描く。matrix は元ページの座標→このページの座標 */
   drawPage(src: PdfDocument, srcIndex: number, matrix: PdfMatrix): void;
 }
@@ -242,17 +246,17 @@ export class PdfDocument {
     this.withPage(index, (page) => {
       const xobjects: number[] = [];
       const editor: PageEditor = {
-        addText: (font, text, fontSize, matrix, [r, g, b]) => {
+        addText: (font, text, fontSize, matrix, [r, g, b], opacity = 1) => {
           if (!text) return;
           const obj = this.m.FPDFPageObj_CreateTextObj(this.ptr, font, fontSize);
           const wptr = this.engine._alloc.utf16(text);
           this.m.FPDFText_SetText(obj, wptr);
           this.engine._alloc.free(wptr);
-          this.m.FPDFPageObj_SetFillColor(obj, r, g, b, 255);
+          this.m.FPDFPageObj_SetFillColor(obj, r, g, b, alpha(opacity));
           this.m.FPDFPageObj_Transform(obj, ...matrix);
           this.m.FPDFPage_InsertObject(page, obj);
         },
-        addImage: (bytes, kind, matrix) => {
+        addImage: (bytes, kind, matrix, opacity = 1) => {
           const obj = this.m.FPDFPageObj_NewImageObj(this.ptr);
           const ptr = this.engine._alloc.copyIn(bytes);
           const ok =
@@ -264,6 +268,8 @@ export class PdfDocument {
             this.m.FPDFPageObj_Destroy(obj);
             throw new Error("画像を埋め込めませんでした");
           }
+          // 画像の不透明度は、塗りの不透明度（/ca）として効く
+          if (opacity < 1) this.m.FPDFPageObj_SetFillColor(obj, 0, 0, 0, alpha(opacity));
           this.m.FPDFImageObj_SetMatrix(obj, ...matrix);
           this.m.FPDFPage_InsertObject(page, obj);
         },
@@ -341,9 +347,53 @@ export class PdfDocument {
   }
 
   setTitle(title: string): void {
-    const ptr = this.engine._alloc.utf16(title);
-    this.m.EPDF_SetMetaText(this.ptr, "Title", ptr);
+    this.setMeta("Title", title);
+  }
+
+  /** パスワードで保護されているか */
+  get isEncrypted(): boolean {
+    return this.m.FPDF_GetSecurityHandlerRevision(this.ptr) !== -1;
+  }
+
+  /** 権限ビット（P 値）。保護されていなければ -1（すべて許可） */
+  get permissions(): number {
+    return this.m.FPDF_GetDocPermissions(this.ptr) | 0;
+  }
+
+  /** 文書情報（Title, Author, Subject, Keywords など）を書く */
+  setMeta(key: MetaKey, value: string): void {
+    const ptr = this.engine._alloc.utf16(value);
+    this.m.EPDF_SetMetaText(this.ptr, key, ptr);
     this.engine._alloc.free(ptr);
+  }
+
+  /** 文書情報を読む（なければ空文字） */
+  getMeta(key: MetaKey): string {
+    const len = this.m.FPDF_GetMetaText(this.ptr, key, 0, 0);
+    if (len <= 2) return "";
+    const p = this.engine._alloc.malloc(len);
+    this.m.FPDF_GetMetaText(this.ptr, key, p, len);
+    const bytes = this.engine._alloc.heap().slice(p, p + len - 2);
+    this.engine._alloc.free(p);
+    return new TextDecoder("utf-16le").decode(bytes);
+  }
+
+  /** 文字列の幅（pt）。フォントは loadFont の戻り値 */
+  measureText(font: number, text: string, fontSize: number): number {
+    if (!text) return 0;
+    const obj = this.m.FPDFPageObj_CreateTextObj(this.ptr, font, fontSize);
+    const w = this.engine._alloc.utf16(text);
+    this.m.FPDFText_SetText(obj, w);
+    this.engine._alloc.free(w);
+    const p = this.engine._alloc.malloc(16);
+    let width = 0;
+    if (this.m.FPDFPageObj_GetBounds(obj, p, p + 4, p + 8, p + 12)) {
+      const [left, , right] = new Float32Array(this.engine._alloc.heapF32().buffer, p, 4);
+      width = right - left;
+    }
+    this.engine._alloc.free(p);
+    this.m.FPDFPageObj_Destroy(obj);
+    return width;
   }
 
   save(): Uint8Array {

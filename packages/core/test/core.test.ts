@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  splitParts,
   amend,
   apply,
   blankPage,
   chain,
   commit,
   createHistory,
+  decorationItems,
   deletePages,
   discard,
   displayRotation,
@@ -20,9 +22,11 @@ import {
   pagesFromSource,
   parsePageRange,
   redo,
+  referencedResources,
   resizePages,
   rotatePages,
   scale,
+  setDecoration,
   translate,
   undo,
   type DocumentState,
@@ -217,6 +221,22 @@ describe("ページ範囲", () => {
   });
 });
 
+describe("分割", () => {
+  it("n ページずつ", () => {
+    expect(splitParts(5, { mode: "every", n: 2 })).toEqual([[0, 1], [2, 3], [4]]);
+    expect(splitParts(3, { mode: "every", n: 10 })).toEqual([[0, 1, 2]]);
+  });
+  it("指定したページの前で区切る", () => {
+    expect(splitParts(10, { mode: "at", at: "3, 7" })).toEqual([[0, 1], [2, 3, 4, 5], [6, 7, 8, 9]]);
+    expect(splitParts(4, { mode: "at", at: "1, 2" })).toEqual([[0], [1, 2, 3]]);
+  });
+  it("読めない指定はエラー", () => {
+    expect(() => splitParts(4, { mode: "every", n: 0 })).toThrow(RangeError);
+    expect(() => splitParts(4, { mode: "at", at: "1" })).toThrow(RangeError);
+    expect(() => splitParts(4, { mode: "at", at: "9" })).toThrow(RangeError);
+  });
+});
+
 describe("行列", () => {
   it("回転の表示変換は四隅を正しく移す", () => {
     const w = 100;
@@ -233,5 +253,63 @@ describe("行列", () => {
     const [bx, by] = apply(invert(m), x, y);
     expect(bx).toBeCloseTo(3);
     expect(by).toBeCloseTo(4);
+  });
+});
+
+describe("ページ全体への付加", () => {
+  const ctx = { date: "2026/12/09", fileName: "見積書" };
+  const base = { fontSize: 10, margin: 20, color: "#000000" };
+
+  it("ページ番号：範囲内で数え、書式・位置どおり", () => {
+    let s = doc(); // 4ページ
+    s = setDecoration(s, "pageNumbers", { ...base, position: "bottom-center", format: "n/total", start: 1, range: "2-" });
+    expect(decorationItems(s, 0, ctx)).toEqual([]);
+    const [it] = decorationItems(s, 1, ctx);
+    expect(it).toMatchObject({ kind: "text", text: "1 / 3", align: 0.5, x: A4.width / 2, y: A4.height - 20 });
+    expect(decorationItems(s, 3, ctx)[0]).toMatchObject({ text: "3 / 3" });
+    s = setDecoration(s, "pageNumbers", { ...base, position: "top-right", format: "-n-", start: 5, range: "" });
+    expect(decorationItems(s, 0, ctx)[0]).toMatchObject({ text: "- 5 -", align: 1, x: A4.width - 20, y: 20 });
+  });
+
+  it("ヘッダー・フッター：置き換え文字", () => {
+    const s = setDecoration(doc(), "headerFooter", { ...base, range: "", texts: { "top-left": "{file}（{date}）", "bottom-right": "{page}/{total}" } });
+    const items = decorationItems(s, 2, ctx);
+    expect(items.map((i) => i.kind === "text" && i.text)).toEqual(["見積書（2026/12/09）", "3/4"]);
+  });
+
+  it("透かし：中央・角度・不透明度。回転したページでも表示の向きの中央に置く", () => {
+    let s = doc();
+    s = setDecoration(s, "watermark", {
+      content: { kind: "text", text: "社外秘", fontSize: 60, color: "#ff0000" },
+      opacity: 0.3,
+      angle: 45,
+      align: { x: 0.5, y: 0.5 },
+      margin: 0,
+      range: "",
+    });
+    s = rotatePages(s, [s.pages[0].id], 90);
+    const [w] = decorationItems(s, 0, ctx);
+    expect(w).toMatchObject({ kind: "text", x: A4.height / 2, y: A4.width / 2, angle: 45, opacity: 0.3 });
+  });
+
+  it("ページを消しても設定は残り、範囲は今のページ数で解釈する", () => {
+    let s = setDecoration(doc(), "pageNumbers", { ...base, position: "bottom-center", format: "n", start: 1, range: "" });
+    s = deletePages(s, [s.pages[0].id]);
+    expect(s.decorations?.pageNumbers).toBeDefined();
+    expect(decorationItems(s, 2, ctx)[0]).toMatchObject({ text: "3" });
+    expect(setDecoration(s, "pageNumbers", undefined).decorations?.pageNumbers).toBeUndefined();
+  });
+
+  it("透かしの画像は使用中の資源に数える", () => {
+    const s = setDecoration(doc(), "watermark", {
+      content: { kind: "image", imageId: "img1", width: 100, height: 50 },
+      opacity: 0.5,
+      angle: 0,
+      align: { x: 0, y: 0 },
+      margin: 10,
+      range: "",
+    });
+    expect(referencedResources(s).images.has("img1")).toBe(true);
+    expect(decorationItems(s, 0, ctx)[0]).toMatchObject({ kind: "image", x: 60, y: 35 });
   });
 });

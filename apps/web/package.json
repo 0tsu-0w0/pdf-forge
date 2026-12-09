@@ -20,6 +20,7 @@
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-fs": "^2.8.0",
     "comlink": "^4.4.2",
+    "fflate": "^0.8.4",
     "harfbuzzjs": "^1.6.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

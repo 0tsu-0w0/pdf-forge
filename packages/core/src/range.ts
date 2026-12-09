@@ -32,3 +32,25 @@ export function formatPageRange(indices: number[]): string {
   }
   return parts.join(", ");
 }
+
+export type SplitSpec = { mode: "every"; n: number } | { mode: "at"; at: string };
+
+/**
+ * 分割したときのページの組（0 始まり）。
+ * every: n ページずつ。at: 指定したページの前で区切る（例「3, 7」→ 1-2 / 3-6 / 7-最後）。
+ * 読めない指定は RangeError。
+ */
+export function splitParts(pageCount: number, spec: SplitSpec): number[][] {
+  if (pageCount < 1) return [];
+  let starts: number[];
+  if (spec.mode === "every") {
+    if (!Number.isInteger(spec.n) || spec.n < 1) throw new RangeError("ページ数は 1 以上の整数にしてください");
+    starts = [];
+    for (let i = 0; i < pageCount; i += spec.n) starts.push(i);
+  } else {
+    const at = parsePageRange(spec.at, pageCount).filter((i) => i > 0);
+    if (!at.length) throw new RangeError("区切るページを 2 ページ目以降で指定してください");
+    starts = [0, ...at];
+  }
+  return starts.map((s, k) => Array.from({ length: (starts[k + 1] ?? pageCount) - s }, (_, i) => s + i));
+}

@@ -14,6 +14,9 @@ import {
 } from "@pdf-forge/core";
 import { insertBlank, neighborSize, resizeEachOriented, resizeTargets, targetPageIds } from "../state/actions";
 import { getDoc, useEditor } from "../state/store";
+import { AlignGrid, HeaderFooterDialog, PageNumberDialog, WatermarkDialog } from "./DecorationDialogs";
+import { DocPropsDialog } from "./DocPropsDialog";
+import { ExportImagesDialog, SplitDialog } from "./ExportDialogs";
 import { FilesDialog } from "./FilesDialog";
 import { PageFrame } from "./PageFrame";
 
@@ -56,6 +59,18 @@ export function Dialogs() {
       return <ResizeDialog />;
     case "blank":
       return <BlankDialog />;
+    case "pageNumbers":
+      return <PageNumberDialog />;
+    case "headerFooter":
+      return <HeaderFooterDialog />;
+    case "watermark":
+      return <WatermarkDialog />;
+    case "exportImages":
+      return <ExportImagesDialog />;
+    case "split":
+      return <SplitDialog />;
+    case "docProps":
+      return <DocPropsDialog onClose={close} />;
     case "files":
       return <FilesDialog req={dialog} resolve={dialog.resolve} />;
     case "password":
@@ -173,12 +188,6 @@ function BlankDialog() {
     </Modal>
   );
 }
-
-const ALIGN_NAMES = [
-  ["左上", "上", "右上"],
-  ["左", "中央", "右"],
-  ["左下", "下", "右下"],
-];
 
 function ResizeDialog() {
   const pageCount = getDoc().pages.length;
@@ -351,27 +360,7 @@ function ResizeDialog() {
             </label>
             <div className="align-row">
               <span className={mode === "stretch" ? "muted" : undefined}>配置</span>
-              <div className="align-grid" role="radiogroup" aria-label="配置">
-                {([0, 0.5, 1] as const).flatMap((y, row) =>
-                  ([0, 0.5, 1] as const).map((x, col) => {
-                    const on = align.x === x && align.y === y;
-                    const name = ALIGN_NAMES[row][col];
-                    return (
-                      <button
-                        key={`${x}-${y}`}
-                        type="button"
-                        role="radio"
-                        aria-checked={on}
-                        aria-label={name}
-                        title={name}
-                        className={`align-cell ${on ? "is-on" : ""}`}
-                        disabled={mode === "stretch"}
-                        onClick={() => setAlign({ x, y })}
-                      />
-                    );
-                  }),
-                )}
-              </div>
+              <AlignGrid value={align} onChange={setAlign} disabled={mode === "stretch"} />
             </div>
           </fieldset>
 
