@@ -184,6 +184,8 @@ export interface DocumentState {
   metadata?: DocumentMetadata;
   /** パスワード保護（null または省略で保護しない） */
   security?: SecuritySpec | null;
+  /** フォームに入力した値 */
+  formValues?: FormValues;
 }
 
 export interface DocumentMetadata {
@@ -202,6 +204,32 @@ export interface SecuritySpec {
   allowCopy: boolean;
 }
 
+export type FormFieldType = "text" | "checkbox" | "radio" | "combobox" | "listbox" | "pushbutton" | "signature" | "unknown";
+
+/** 元ファイルのフォームの入力欄（ウィジェット）。同じ name の欄は同じ値を持つ */
+export interface FormWidget {
+  /** 元ファイルのページ番号（0始まり） */
+  page: number;
+  name: string;
+  type: FormFieldType;
+  /** 元ページの座標（content.size の向き、左上原点）の範囲 */
+  rect: AnnotRect;
+  /** 開いたときの値（テキスト・選択肢の文字、ラジオは選ばれている欄の値） */
+  value: string;
+  /** チェックボックス・ラジオ：開いたときにチェックされているか */
+  checked?: boolean;
+  /** チェックボックス・ラジオ：この欄を選んだときの値 */
+  exportValue?: string;
+  /** ドロップダウン・リストの選択肢 */
+  options?: string[];
+  readOnly?: boolean;
+  multiline?: boolean;
+  password?: boolean;
+}
+
+/** フォームに入力した値（元ファイルごと・欄の名前ごと）。チェックボックスは true/false、ラジオは選んだ欄の値 */
+export type FormValues = Record<string, Record<string, string | boolean>>;
+
 /** 開いた元ファイルの情報（取り消しの対象外。開いている間は不変） */
 export interface SourceInfo {
   id: string;
@@ -210,6 +238,8 @@ export interface SourceInfo {
   pages: { size: Size }[];
   /** しおり（元ファイルのページ番号） */
   outline?: OutlineItem[];
+  /** フォームの入力欄 */
+  fields?: FormWidget[];
 }
 
 /** 追加した画像の情報（取り消しの対象外） */

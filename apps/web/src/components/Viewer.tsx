@@ -6,6 +6,7 @@ import { addTextAt, clearSelection, selectPage } from "../state/actions";
 import { useDoc, useEditor } from "../state/store";
 import { EditableOverlays } from "./Overlays";
 import { AnnotationLayer } from "./AnnotationLayer";
+import { FormLayer } from "./FormLayer";
 import { isAnnotTool } from "../state/store";
 import { PageFrame } from "./PageFrame";
 
@@ -100,6 +101,7 @@ export function Viewer() {
             onPointerDown={onPagePointerDown(p.id)}
             renderOverlays={(page, kk) => (
               <>
+                <FormLayer page={page} pxPerPt={kk} />
                 <EditableOverlays page={page} pxPerPt={kk} />
                 <AnnotationLayer page={page} pxPerPt={kk} />
               </>

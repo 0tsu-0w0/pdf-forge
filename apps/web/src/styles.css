@@ -1155,3 +1155,130 @@ button.big small {
   border-radius: 4px;
   margin: 0;
 }
+
+/* ---- フォームの入力欄 ---- */
+.form-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.form-field,
+.form-check {
+  position: absolute;
+  pointer-events: auto;
+  box-sizing: border-box;
+  margin: 0;
+}
+input.form-field,
+textarea.form-field,
+select.form-field {
+  padding: 0 3px;
+  border: 1px solid rgba(37, 99, 235, 0.45);
+  border-radius: 0;
+  background: rgba(219, 230, 255, 0.92);
+  color: #000;
+  font-family: "Noto Sans JP", sans-serif;
+  line-height: 1.2;
+}
+textarea.form-field {
+  padding: 2px 3px;
+  resize: none;
+}
+input.form-field:focus,
+textarea.form-field:focus,
+select.form-field:focus {
+  outline: 2px solid var(--select);
+  background: #fff;
+}
+.form-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(219, 230, 255, 0.6);
+}
+.form-check input {
+  position: static;
+  width: 80%;
+  height: 80%;
+  margin: 0;
+  cursor: pointer;
+}
+.form-field:disabled {
+  background: rgba(230, 230, 230, 0.8);
+}
+
+/* ---- 署名 ---- */
+.sig-saved h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.sig-saved ul {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sig-saved li {
+  position: relative;
+}
+.sig-thumb {
+  width: 140px;
+  height: 56px;
+  padding: 4px;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sig-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+}
+.sig-delete {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 12px;
+  line-height: 1;
+}
+.sig-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.sig-tabs button[aria-selected="true"] {
+  background: var(--select-weak);
+  border-color: var(--select);
+  font-weight: 600;
+}
+.sig-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+.sig-row input:not([type]) {
+  flex: 1;
+}
+.sig-canvas {
+  display: block;
+  max-width: 100%;
+  background: #fff;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  touch-action: none;
+  background-image: linear-gradient(transparent calc(100% - 40px), #ccc calc(100% - 40px), #ccc calc(100% - 39px), transparent calc(100% - 39px));
+}
+.sig-canvas.is-draw {
+  cursor: crosshair;
+}
+.sig-keep {
+  margin-right: auto;
+}

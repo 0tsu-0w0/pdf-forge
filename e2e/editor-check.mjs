@@ -385,6 +385,51 @@ try {
   await shot("7-cancelled");
   check(!downloaded && (await state()).dirty, "保存を途中で中止できる（ダウンロードされず、未保存のまま）");
 
+  // フォーム入力と署名（form-1.pdf を開き直す）
+  const [chooserF] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("open").click()]);
+  await chooserF.setFiles([join(fixtures, "form-1.pdf")]);
+  await page.locator(".modal").getByRole("button", { name: "破棄して続ける" }).click();
+  await pageCount(1);
+  await page.locator(".form-layer [data-field]").first().waitFor();
+  check((await page.locator(".form-layer [data-field]").count()) === 7, "フォームの入力欄が7つ出る");
+  await page.locator('[data-field="name"]').fill("山田 太郎");
+  await page.locator('[data-field="name"]').press("Enter");
+  await page.locator('[data-field="memo"]').fill("確認済み");
+  await page.locator('[data-field="agree"]').check();
+  await page.locator('[data-field="plan"]').nth(2).check();
+  await page.locator('[data-field="region"]').selectOption("Osaka");
+  const fv = await page.evaluate(() => JSON.stringify(Object.values(window.__pdfForge.useEditor.getState().history.present.formValues ?? {})[0] ?? {}));
+  check(fv === JSON.stringify({ name: "山田 太郎", memo: "確認済み", agree: true, plan: "C", region: "Osaka" }), `フォームに入力する（${fv}）`);
+  // 署名：手書きで作って置く（ブラウザ内に保存される）
+  await page.getByTestId("signature").click();
+  const sc = await page.getByTestId("sig-canvas").boundingBox();
+  await page.mouse.move(sc.x + 40, sc.y + 100);
+  await page.mouse.down();
+  for (let i = 1; i <= 24; i++) await page.mouse.move(sc.x + 40 + i * 14, sc.y + 100 + Math.sin(i / 2) * 30);
+  await page.mouse.up();
+  await shot("8a-signature-dialog");
+  await page.getByTestId("sig-place").click();
+  await page.locator(".overlay-image").first().waitFor();
+  check((await page.evaluate(() => window.__pdfForge.useEditor.getState().history.present.pages[0].overlays.filter((o) => o.type === "image").length)) === 1, "手書きの署名をページに置く");
+  await page.getByTestId("signature").click();
+  check((await page.getByTestId("sig-saved").count()) === 1, "作った署名が保存され、次回の一覧に出る");
+  await page.getByTestId("sig-saved").first().click();
+  await page.waitForFunction(() => window.__pdfForge.useEditor.getState().history.present.pages[0].overlays.length === 2);
+  await shot("8b-form-signed");
+  const [formDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("save").click()]);
+  const formDoc = await pdfjs.getDocument({
+    data: new Uint8Array(readFileSync(await formDl.path())),
+    standardFontDataUrl: join(root, "node_modules/pdfjs-dist/standard_fonts").replaceAll("\\", "/") + "/",
+  }).promise;
+  const fp = await formDoc.getPage(1);
+  const widgets = Object.fromEntries((await fp.getAnnotations()).filter((a) => a.fieldName).map((a) => [a.fieldName + (a.buttonValue ? `:${a.buttonValue}` : ""), a.fieldValue]));
+  check(widgets.name === "山田 太郎" && String(widgets.region) === "Osaka" && widgets.agree === "Yes" && widgets["plan:C"] === "C", `保存した PDF のフォームに値が入っている（${JSON.stringify(widgets)}）`);
+  const ftext = (await fp.getTextContent()).items.map((i) => i.str).join("");
+  check(ftext.includes("山田") && ftext.includes("確認済み"), "日本語の入力値はページの文字としても入っている");
+  const ops = await fp.getOperatorList();
+  check(ops.fnArray.filter((f) => f === pdfjs.OPS.paintImageXObject).length >= 2, "署名の画像が PDF に入っている");
+  await formDoc.cleanup();
+
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {
   failed = true;

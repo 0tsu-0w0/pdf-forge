@@ -6,7 +6,11 @@
  * - 文書モデルから PDF を組み立てる処理は export.ts にある。
  */
 import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
-import type { OutlineItem } from "@pdf-forge/core";
+import type { FormFieldType, FormWidget, OutlineItem } from "@pdf-forge/core";
+
+const FIELD_TYPES: FormFieldType[] = ["unknown", "pushbutton", "checkbox", "radio", "combobox", "listbox", "text", "signature"];
+/** FPDF_ANNOT_WIDGET */
+const ANNOT_WIDGET = 20;
 
 /** FPDF_FONT_TRUETYPE */
 const FONT_TRUETYPE = 2;
@@ -40,6 +44,16 @@ export interface TextRect {
   top: number;
   right: number;
   bottom: number;
+}
+
+/** 日本語などを含むため、呼び出し側で描くフォームの文字（座標は回転なしのページ座標） */
+export interface FormText {
+  page: number;
+  rect: { left: number; bottom: number; right: number; top: number };
+  text: string;
+  /** 0 は自動 */
+  fontSize: number;
+  multiline: boolean;
 }
 
 /** 注釈の種類（FPDF_ANNOT_*） */
@@ -501,6 +515,175 @@ export class PdfDocument {
         }
       }
     });
+  }
+
+  /** フォームを扱う環境を用意して fn を呼ぶ（ページごとに読み込み・後始末する道具付き） */
+  private withForm<T>(fn: (form: number, eachWidget: (cb: (page: number, pageIndex: number, annot: number) => void) => void) => T): T {
+    const info = this.m.PDFiumExt_OpenFormFillInfo();
+    const form = this.m.PDFiumExt_InitFormFillEnvironment(this.ptr, info);
+    try {
+      const eachWidget = (cb: (page: number, pageIndex: number, annot: number) => void) => {
+        for (let i = 0; i < this.pageCount; i++) {
+          const page = this.m.FPDF_LoadPage(this.ptr, i);
+          if (!page) continue;
+          this.m.FORM_OnAfterLoadPage(page, form);
+          try {
+            const n = this.m.FPDFPage_GetAnnotCount(page);
+            for (let j = 0; j < n; j++) {
+              const annot = this.m.FPDFPage_GetAnnot(page, j);
+              if (!annot) continue;
+              try {
+                if (this.m.FPDFAnnot_GetSubtype(annot) === ANNOT_WIDGET) cb(page, i, annot);
+              } finally {
+                this.m.FPDFPage_CloseAnnot(annot);
+              }
+            }
+          } finally {
+            this.m.FORM_OnBeforeClosePage(page, form);
+            this.m.FPDF_ClosePage(page);
+          }
+        }
+      };
+      return fn(form, eachWidget);
+    } finally {
+      this.m.PDFiumExt_ExitFormFillEnvironment(form);
+      this.m.PDFiumExt_CloseFormFillInfo(info);
+    }
+  }
+
+  /** UTF-16 の文字列を返す PDFium の関数（バッファ・長さを最後に受け取る形）を呼ぶ */
+  private wstr(call: (buf: number, len: number) => number): string {
+    const len = call(0, 0);
+    if (len <= 2) return "";
+    const a = this.engine._alloc;
+    const buf = a.malloc(len);
+    try {
+      call(buf, len);
+      return this.m.pdfium.UTF16ToString(buf);
+    } finally {
+      a.free(buf);
+    }
+  }
+
+  private annotRect(annot: number): { left: number; top: number; right: number; bottom: number } {
+    const a = this.engine._alloc;
+    const p = a.malloc(16);
+    try {
+      this.m.FPDFAnnot_GetRect(annot, p);
+      const [left, top, right, bottom] = new Float32Array(a.heapF32().buffer, p, 4);
+      return { left, top, right, bottom };
+    } finally {
+      a.free(p);
+    }
+  }
+
+  /** フォームの入力欄の一覧。座標は元ページの表示座標（findText と同じ） */
+  formFields(): FormWidget[] {
+    const toDisplay = new Map<number, (x: number, y: number) => [number, number]>();
+    const out: FormWidget[] = [];
+    this.withForm((form, eachWidget) =>
+      eachWidget((_page, pageIndex, annot) => {
+        const type = FIELD_TYPES[this.m.FPDFAnnot_GetFormFieldType(form, annot)] ?? "unknown";
+        const name = this.wstr((b, n) => this.m.FPDFAnnot_GetFormFieldName(form, annot, b, n));
+        if (!name || type === "unknown") return;
+        let td = toDisplay.get(pageIndex);
+        if (!td) toDisplay.set(pageIndex, (td = userToDisplay(this.pageInfo(pageIndex))));
+        const r = this.annotRect(annot);
+        const [x0, y0] = td(r.left, r.top);
+        const [x1, y1] = td(r.right, r.bottom);
+        const flags = this.m.FPDFAnnot_GetFormFieldFlags(form, annot);
+        const w: FormWidget = {
+          page: pageIndex,
+          name,
+          type,
+          rect: { left: Math.min(x0, x1), top: Math.min(y0, y1), right: Math.max(x0, x1), bottom: Math.max(y0, y1) },
+          value: this.wstr((b, n) => this.m.FPDFAnnot_GetFormFieldValue(form, annot, b, n)),
+        };
+        if (flags & 1) w.readOnly = true;
+        if (type === "text") {
+          if (flags & (1 << 12)) w.multiline = true;
+          if (flags & (1 << 13)) w.password = true;
+        }
+        if (type === "checkbox" || type === "radio") {
+          w.checked = this.m.FPDFAnnot_IsChecked(form, annot);
+          w.exportValue = this.wstr((b, n) => this.m.FPDFAnnot_GetFormFieldExportValue(form, annot, b, n));
+        }
+        if (type === "combobox" || type === "listbox") {
+          const n = this.m.FPDFAnnot_GetOptionCount(form, annot);
+          w.options = Array.from({ length: Math.max(0, n) }, (_, i) => this.wstr((b, len) => this.m.FPDFAnnot_GetOptionLabel(form, annot, i, b, len)));
+        }
+        out.push(w);
+      }),
+    );
+    return out;
+  }
+
+  /**
+   * フォームに値を入れる（見た目も作り直す）。values は欄の名前 → 値。
+   * チェックボックスは true/false、ラジオは選ぶ欄の値、ドロップダウン・リストは選択肢の文字。
+   */
+  fillForm(values: Record<string, string | boolean>): FormText[] {
+    const texts: FormText[] = [];
+    if (!Object.keys(values).length) return texts;
+    const a = this.engine._alloc;
+    this.withForm((form, eachWidget) =>
+      eachWidget((page, _i, annot) => {
+        const name = this.wstr((b, n) => this.m.FPDFAnnot_GetFormFieldName(form, annot, b, n));
+        if (!(name in values)) return;
+        const v = values[name];
+        const type = FIELD_TYPES[this.m.FPDFAnnot_GetFormFieldType(form, annot)];
+        if (this.m.FPDFAnnot_GetFormFieldFlags(form, annot) & 1) return;
+        if (type === "text" && typeof v === "string") {
+          this.m.FORM_SetFocusedAnnot(form, annot);
+          this.m.FORM_SelectAllText(form, page);
+          const w = a.utf16(v);
+          this.m.FORM_ReplaceSelection(form, page, w);
+          a.free(w);
+          this.m.FORM_ForceToKillFocus(form);
+          // PDFium が作る見た目は日本語のフォントを埋め込まない（環境によって字形が出ない・中国語の字形になる）ので、
+          // 見た目からは文字を外し（枠は残す）、呼び出し側が日本語フォントでページに描く
+          if (/[^\u0000-\u00ff]/.test(v)) {
+            const r = this.annotRect(annot);
+            const ap = this.wstr((b, n) => this.m.FPDFAnnot_GetAP(annot, 0, b, n));
+            // 文字より前（背景・枠）だけを残し、欄全体を塗る背景を外す（下に描く日本語の文字が隠れないように）。
+            // 文字の部分は日本語の符号のため正しく読み出せないことがあるので、文字より前で切る
+            const cut = [ap.indexOf("/Tx"), ap.indexOf("BT")].filter((i) => i >= 0);
+            const bare = (cut.length ? ap.slice(0, Math.min(...cut)) : "").replace(/q\s+[\d.\s]+rg\s+0 0 [\d.]+ [\d.]+ re\s+f\s+Q/, "");
+            const box = `q 1 0 0 1 ${fmt(Math.min(r.left, r.right))} ${fmt(Math.min(r.top, r.bottom))} cm\n${bare}\nQ`;
+            const wap = a.utf16(box);
+            this.m.FPDFAnnot_SetAP(annot, 0, wap);
+            a.free(wap);
+            const da = this.wstr((b, n) => this.m.FPDFAnnot_GetStringValue(annot, "DA", b, n));
+            const size = Number(/([\d.]+)\s+Tf/.exec(da)?.[1] ?? 0);
+            const flags = this.m.FPDFAnnot_GetFormFieldFlags(form, annot);
+            texts.push({ page: _i, rect: { left: Math.min(r.left, r.right), right: Math.max(r.left, r.right), bottom: Math.min(r.top, r.bottom), top: Math.max(r.top, r.bottom) }, text: v, fontSize: size, multiline: !!(flags & (1 << 12)) });
+          }
+        } else if (type === "checkbox" || type === "radio") {
+          const exportValue = this.wstr((b, n) => this.m.FPDFAnnot_GetFormFieldExportValue(form, annot, b, n));
+          const want = type === "checkbox" ? v === true || v === exportValue : v === exportValue;
+          const checked = this.m.FPDFAnnot_IsChecked(form, annot);
+          // ラジオはクリックで外せないので、選ぶ欄だけクリックする
+          if (want !== checked && (want || type === "checkbox")) {
+            const r = this.annotRect(annot);
+            const x = (r.left + r.right) / 2;
+            const y = (r.top + r.bottom) / 2;
+            this.m.FORM_OnLButtonDown(form, page, 0, x, y);
+            this.m.FORM_OnLButtonUp(form, page, 0, x, y);
+            this.m.FORM_ForceToKillFocus(form);
+          }
+        } else if ((type === "combobox" || type === "listbox") && typeof v === "string") {
+          const n = this.m.FPDFAnnot_GetOptionCount(form, annot);
+          for (let i = 0; i < n; i++) {
+            if (this.wstr((b, len) => this.m.FPDFAnnot_GetOptionLabel(form, annot, i, b, len)) !== v) continue;
+            this.m.FORM_SetFocusedAnnot(form, annot);
+            this.m.FORM_SetIndexSelected(form, page, i, true);
+            this.m.FORM_ForceToKillFocus(form);
+            break;
+          }
+        }
+      }),
+    );
+    return texts;
   }
 
   /** ページの注釈の種類（テスト・確認用） */

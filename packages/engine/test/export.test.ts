@@ -210,6 +210,42 @@ describe("exportDocument", () => {
     });
   });
 
+  describe("フォーム", () => {
+    const formBytes = () => new Uint8Array(readFileSync(new URL("../../../spike/fixtures/form-1.pdf", import.meta.url)));
+
+    it("入力欄の一覧（種類・位置・値・選択肢）", () => {
+      const doc = engine.open(formBytes());
+      const fields = doc.formFields();
+      doc.close();
+      expect(fields.map((f) => `${f.name}:${f.type}`)).toEqual(["name:text", "memo:text", "agree:checkbox", "plan:radio", "plan:radio", "plan:radio", "region:combobox"]);
+      expect(fields[0].rect).toEqual({ left: 140, top: 108, right: 390, bottom: 130 });
+      expect(fields[1].multiline).toBe(true);
+      expect(fields[2]).toMatchObject({ checked: false, exportValue: "Yes" });
+      expect(fields.filter((f) => f.name === "plan").map((f) => [f.exportValue, f.checked])).toEqual([["A", true], ["B", false], ["C", false]]);
+      expect(fields[6]).toMatchObject({ value: "Tokyo", options: ["Tokyo", "Osaka", "Fukuoka"] });
+    });
+
+    it("入力した値を入れて保存する（日本語はページに描く）", async () => {
+      const bytes = formBytes();
+      const info = sourceInfo("f", bytes);
+      const s: DocumentState = { pages: pagesFromSource(info), formValues: { f: { name: "山田 太郎", agree: true, plan: "C", region: "Fukuoka", memo: "abc" } } };
+      const out = engine.open(await exportDocument(engine, s, new Map([["f", { bytes }]]), new Map(), { font: { bytes: fontBytes, subsetter } }));
+      const vals = Object.fromEntries(out.formFields().map((f) => [f.name, f.type === "checkbox" ? f.checked : f.value]));
+      expect(vals).toMatchObject({ name: "山田 太郎", agree: true, region: "Fukuoka", memo: "abc" });
+      // ページの並びを変えていないので元ファイルに直接書き込み、ラジオのグループも保たれる
+      expect(out.formFields().filter((f) => f.name === "plan").map((f) => f.checked)).toEqual([false, false, true]);
+      // 日本語の値は、ページの文字として入っている
+      expect(out.extractText(0)).toContain("山田 太郎");
+      // 焼き込んでも（サイズ変更の経路）ラジオの選択が見た目に出る：C の丸の中心が濃い
+      out.flattenPage(0);
+      const [r] = pixelAt(out, 0, 269, 317);
+      expect(r).toBeLessThan(120);
+      const [r2] = pixelAt(out, 0, 149, 317);
+      expect(r2).toBeGreaterThan(150);
+      out.close();
+    });
+  });
+
   describe("注釈", () => {
     function annotated(rotation: 0 | 90 = 0, flattened = false) {
       const base = makePdf("N", [A4]);

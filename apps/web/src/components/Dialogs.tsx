@@ -13,6 +13,7 @@ import {
 import { insertBlank, neighborSize, resizeEachOriented, resizeTargets } from "../state/actions";
 import { getDoc, useEditor } from "../state/store";
 import { AlignGrid, HeaderFooterDialog, PageNumberDialog, WatermarkDialog } from "./DecorationDialogs";
+import { SignatureDialog } from "./SignatureDialog";
 import { CropDialog } from "./CropDialog";
 import { DocPropsDialog } from "./DocPropsDialog";
 import { ExportImagesDialog, SplitDialog } from "./ExportDialogs";
@@ -71,6 +72,8 @@ export function Dialogs() {
       return <SplitDialog />;
     case "crop":
       return <CropDialog />;
+    case "signature":
+      return <SignatureDialog />;
     case "docProps":
       return <DocPropsDialog onClose={close} />;
     case "files":

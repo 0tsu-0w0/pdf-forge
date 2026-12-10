@@ -190,6 +190,7 @@ const icons = {
   grid: <I d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />,
   pages: <I d="M7 3h10v8H7zM7 13h10v8H7z" />,
   stamp: <I d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM9 17h6M10 7h4M12 7v6" />,
+  sign: <I d="M3 17c3-1 4-8 6-8s0 8 2 8 3-4 4-4 1 3 3 3M3 21h18" />,
   annot: <I d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4M14 20h6" />,
   props: <I d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" />,
 };
@@ -224,7 +225,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
   };
 
   const decorations = doc.decorations ?? {};
-  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages") => useEditor.setState({ dialog: { kind } });
+  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature") => useEditor.setState({ dialog: { kind } });
   const target = selCount > 1 ? `${selCount}ページ` : "ページ";
 
   return (
@@ -285,7 +286,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
             { label: "画像に書き出す…", onClick: () => openDialog("exportImages"), testId: "menu-images" },
           ]}
         />
-        <Btn label="文書の設定" icon={icons.props} onClick={() => openDialog("docProps")} disabled={!hasDoc} testId="doc-props" />
+        <Btn label="文書の設定" icon={icons.props} onClick={() => openDialog("docProps")} disabled={!hasDoc} testId="doc-props" compact />
       </Group>
       <Group label="書き込み">
         <Btn
@@ -298,6 +299,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
           testId="text-tool"
         />
         <Btn label="画像" title="画像を置く" icon={icons.image} onClick={addImageToActivePage} disabled={!hasTarget} compact />
+        <Btn label="署名" icon={icons.sign} onClick={() => openDialog("signature")} disabled={!hasTarget} testId="signature" />
         <Menu
           label="注釈"
           icon={icons.annot}
@@ -321,7 +323,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
       </Group>
       <div className="toolbar-spacer" />
       <Group label="表示">
-        <Btn label="検索" icon={icons.search} onClick={openSearch} disabled={!hasDoc || view === "grid"} shortcut="Ctrl+F" testId="search" />
+        <Btn label="検索" icon={icons.search} onClick={openSearch} disabled={!hasDoc || view === "grid"} shortcut="Ctrl+F" testId="search" compact />
         <Btn label={view === "grid" ? "本文表示" : "ページ整理"} icon={view === "grid" ? icons.pages : icons.grid} onClick={() => setView(view === "grid" ? "pages" : "grid")} disabled={!hasDoc} testId="toggle-view" />
         <Btn label="縮小" icon={icons.zoomOut} onClick={() => useEditor.setState({ zoom: zoomStep(zoom, -1) })} disabled={!hasDoc} shortcut="Ctrl+-" compact />
         <span className="zoom-value" aria-live="polite">

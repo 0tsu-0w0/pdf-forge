@@ -8,7 +8,7 @@
  */
 import * as Comlink from "comlink";
 import { zipSync } from "fflate";
-import { decorationChars, type DecorationContext, type DocumentMetadata, type DocumentState, type ImageInfo, type OutlineItem, type SourceInfo } from "@pdf-forge/core";
+import { decorationChars, type DecorationContext, type DocumentMetadata, type DocumentState, type FormWidget, type ImageInfo, type OutlineItem, type SourceInfo } from "@pdf-forge/core";
 import {
   exportDocument,
   ExportAbortedError,
@@ -101,7 +101,9 @@ async function exportPdf(state: DocumentState, req: ExportRequest, signal: Abort
   const e = await engine();
   const hasText =
     state.pages.some((p) => p.overlays.some((o) => o.type === "text" && o.text.trim())) ||
-    decorationChars(state, req.decorationContext).trim().length > 0;
+    decorationChars(state, req.decorationContext).trim().length > 0 ||
+    // 日本語などのフォームの値は、日本語フォントで描く
+    Object.values(state.formValues ?? {}).some((v) => Object.values(v).some((x) => typeof x === "string" && /[^\u0000-\u00ff]/.test(x)));
   const f = hasText ? await font() : undefined;
   return exportDocument(e, state, sources, images, {
     font: f,
@@ -153,7 +155,13 @@ const api = {
     } catch {
       // 壊れたしおりは無視する
     }
-    return { ok: true, source: { id, name, pageCount: pages.length, pages, outline }, encrypted: doc.isEncrypted, metadata };
+    let fields: FormWidget[] = [];
+    try {
+      fields = doc.formFields();
+    } catch {
+      // 壊れたフォームは無視する（入力できないだけ）
+    }
+    return { ok: true, source: { id, name, pageCount: pages.length, pages, outline, ...(fields.length ? { fields } : {}) }, encrypted: doc.isEncrypted, metadata };
   },
 
   /** 元ファイルのページから文字列を探す。結果は items と同じ順（元ページの表示座標の矩形） */

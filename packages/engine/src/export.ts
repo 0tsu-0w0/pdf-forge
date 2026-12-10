@@ -42,7 +42,7 @@ import {
   type PageRef,
 } from "@pdf-forge/core";
 import type { FontSubsetter } from "./font-subset";
-import { appearanceStream, type AnnotSpec, type PathSeg, type PdfDocument, type PdfiumEngine, type VectorPath } from "./pdfium-engine";
+import { appearanceStream, type AnnotSpec, type FormText, type PathSeg, type PdfDocument, type PdfiumEngine, type VectorPath } from "./pdfium-engine";
 
 export interface ExportSource {
   bytes: Uint8Array;
@@ -70,6 +70,8 @@ export interface ExportOptions {
   outline?: boolean;
   /** パスワード保護。省略時は文書（state.security）の設定 */
   security?: SecuritySpec | null;
+  /** false なら、元ファイルに直接書き込む保存をしない（常にページを取り込み直す） */
+  inPlace?: boolean;
 }
 
 /** PDF の権限ビット（P 値）。印刷は bit3 と bit12、内容のコピーは bit5 */
@@ -99,7 +101,6 @@ export async function exportDocument(
 ): Promise<Uint8Array> {
   const opened = new Map<string, PdfDocument>();
   const flattened = new Map<string, PdfDocument>();
-  const out = engine.createEmpty();
 
   const openSource = (id: string, cache: Map<string, PdfDocument>) => {
     let doc = cache.get(id);
@@ -107,10 +108,23 @@ export async function exportDocument(
       const src = sources.get(id);
       if (!src) throw new Error(`元ファイル ${id} が見つかりません`);
       doc = engine.open(src.bytes, src.password ?? "");
+      // フォームに入力した値を入れてから使う（取り込み・焼き込みのどちらでも見た目に出る）
+      const values = state.formValues?.[id];
+      if (values && Object.keys(values).length) drawFormTexts(doc, doc.fillForm(values), options);
       cache.set(id, doc);
     }
     return doc;
   };
+
+  // 1つの元ファイルのページを、そのままの順番ですべて使っている（サイズ変更なし）なら、元ファイルに直接書き込んで保存する。
+  // ページを取り込み直すと、フォームの欄のつながり（ラジオボタンのグループなど）や文書全体の設定が失われるため
+  const inPlace = inPlaceSource(state, sources, options);
+  const out = inPlace ? openSource(inPlace, opened) : engine.createEmpty();
+  if (inPlace && out.pageCount !== state.pages.length) {
+    opened.delete(inPlace);
+    out.close();
+    return exportDocument(engine, { ...state }, sources, images, { ...options, outline: options.outline ?? true, inPlace: false });
+  }
 
   const pageCount = state.pages.length;
   const ctx: DecorationContext = options.decorationContext ?? { date: formatDate(new Date()), fileName: options.title ?? "" };
@@ -137,7 +151,7 @@ export async function exportDocument(
       if (page.content.kind === "pdf" && !page.resize) {
         const src = openSource(page.content.sourceId, opened);
         const info = src.pageInfo(page.content.index);
-        out.importPages(src, [page.content.index], i);
+        if (!inPlace) out.importPages(src, [page.content.index], i);
         const total = addRotation(info.rotation, page.rotation);
         out.setRotation(i, (total / 90) as 0 | 1 | 2 | 3);
         const box = croppedBox(info.mediaBox, info.rotation, page.crop);
@@ -172,7 +186,7 @@ export async function exportDocument(
     }
 
     await checkpoint(pageCount, true);
-    if (options.outline !== false) {
+    if (options.outline !== false && !inPlace) {
       // 元ファイルのしおりを、残ったページに付け替えて引き継ぐ
       const outlines = new Map<string, OutlineItem[]>();
       for (const p of state.pages) {
@@ -184,10 +198,21 @@ export async function exportDocument(
     applyDocInfo(out, state, options);
     return out.save();
   } finally {
-    out.close();
+    if (!inPlace) out.close();
     for (const d of opened.values()) d.close();
     for (const d of flattened.values()) d.close();
   }
+}
+
+/** 元ファイルに直接書き込んで保存できるなら、その元ファイルの id */
+function inPlaceSource(state: DocumentState, sources: ReadonlyMap<string, ExportSource>, options: ExportOptions): string | null {
+  if (options.inPlace === false || options.outline === false || !state.pages.length) return null;
+  const first = state.pages[0].content;
+  if (first.kind !== "pdf") return null;
+  const id = first.sourceId;
+  if (sources.get(id)?.password) return null;
+  const ok = state.pages.every((p, i) => p.content.kind === "pdf" && p.content.sourceId === id && p.content.index === i && !p.resize);
+  return ok ? id : null;
 }
 
 /** 文書情報とパスワード保護を付ける（options が文書の設定より優先） */
@@ -403,4 +428,47 @@ function annotSpec(a: Annotation, m: Matrix): AnnotSpec {
     case "note":
       return { ...base, subtype: "text", contents: a.text };
   }
+}
+
+/** 日本語などを含むフォームの値を、入力欄の位置に日本語フォントで描く（入力欄の見た目からは文字を外してある） */
+function drawFormTexts(doc: PdfDocument, texts: FormText[], options: ExportOptions) {
+  if (!texts.length) return;
+  if (!options.font) throw new Error("フォームの文字を書き出すためのフォントがありません");
+  const chars = [...new Set(texts.map((t) => t.text).join("").replace(/\s/g, ""))].join("");
+  const font = doc.loadFont(options.font.subsetter.subset(options.font.bytes, chars + " "));
+  const byPage = new Map<number, FormText[]>();
+  for (const t of texts) byPage.set(t.page, [...(byPage.get(t.page) ?? []), t]);
+  for (const [page, list] of byPage) {
+    doc.editPage(page, (e) => {
+      for (const t of list) {
+        const w = t.rect.right - t.rect.left;
+        const h = t.rect.top - t.rect.bottom;
+        const pad = 2;
+        const size = t.fontSize > 0 ? t.fontSize : t.multiline ? 10 : Math.max(4, Math.min(12, (h - pad * 2) * 0.8));
+        const lines = t.multiline ? wrapLines(doc, font, t.text, size, w - pad * 2) : [t.text.replace(/[\r\n]+/g, " ")];
+        const lineH = size * 1.2;
+        lines.forEach((line, i) => {
+          const y = t.multiline ? t.rect.top - pad - size * 0.9 - i * lineH : t.rect.bottom + (h - size * 0.72) / 2;
+          if (y < t.rect.bottom - size * 0.2 || !line) return;
+          e.addText(font, line, size, [1, 0, 0, 1, t.rect.left + pad, y], [0, 0, 0]);
+        });
+      }
+    });
+  }
+}
+
+/** 改行と欄の幅で行に分ける */
+function wrapLines(doc: PdfDocument, font: number, text: string, size: number, width: number): string[] {
+  const out: string[] = [];
+  for (const para of text.split(/\r\n|\r|\n/)) {
+    let line = "";
+    for (const ch of para) {
+      if (line && doc.measureText(font, line + ch, size) > width) {
+        out.push(line);
+        line = ch;
+      } else line += ch;
+    }
+    out.push(line);
+  }
+  return out;
 }

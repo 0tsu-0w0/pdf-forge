@@ -89,11 +89,36 @@ def simple_document(path: str, size, label: str, pages: int) -> None:
     c.save()
 
 
+def form_document(path: str) -> None:
+    """入力フォーム（テキスト・複数行・チェックボックス・ラジオ・ドロップダウン）の申込書"""
+    c = canvas.Canvas(path, pagesize=A4)
+    w, h = A4
+    c.setFont("NotoSansJP", 20)
+    c.drawString(60, h - 70, "申込書（フォームのテスト）")
+    c.setFont("NotoSansJP", 12)
+    form = c.acroForm
+    c.drawString(60, h - 120, "氏名")
+    form.textfield(name="name", x=140, y=h - 130, width=250, height=22, borderWidth=1, forceBorder=True)
+    c.drawString(60, h - 170, "メモ")
+    form.textfield(name="memo", x=140, y=h - 240, width=350, height=80, borderWidth=1, forceBorder=True, fieldFlags="multiline")
+    c.drawString(60, h - 280, "同意する")
+    form.checkbox(name="agree", x=140, y=h - 286, size=18, buttonStyle="check", borderWidth=1, checked=False)
+    c.drawString(60, h - 320, "プラン")
+    for i, v in enumerate(["A", "B", "C"]):
+        form.radio(name="plan", value=v, x=140 + i * 60, y=h - 326, size=18, buttonStyle="circle", selected=(v == "A"), borderWidth=1)
+        c.drawString(162 + i * 60, h - 320, v)
+    c.drawString(60, h - 360, "地域")
+    form.choice(name="region", x=140, y=h - 368, width=150, height=22, options=["Tokyo", "Osaka", "Fukuoka"], value="Tokyo", borderWidth=1, forceBorder=True)
+    c.showPage()
+    c.save()
+
+
 if __name__ == "__main__":
+    form_document(os.path.join(HERE, "form-1.pdf"))
     jp_document(os.path.join(HERE, "jp-100.pdf"), 100)
     simple_document(os.path.join(HERE, "letter-3.pdf"), letter, "Letter", 3)
     simple_document(os.path.join(HERE, "landscape-2.pdf"), landscape(A4), "横向きA4", 2)
     heavy_document(os.path.join(HERE, "heavy-100.pdf"), 100)
-    for f in ("heavy-100.pdf", "jp-100.pdf", "letter-3.pdf", "landscape-2.pdf"):
+    for f in ("form-1.pdf", "heavy-100.pdf", "jp-100.pdf", "letter-3.pdf", "landscape-2.pdf"):
         p = os.path.join(HERE, f)
         print(f, os.path.getsize(p), "bytes")
