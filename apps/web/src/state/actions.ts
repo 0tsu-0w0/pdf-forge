@@ -40,8 +40,10 @@ import {
 import { registerImageUrl } from "../lib/image-urls";
 import { forgetSources, pdf } from "../lib/pdf-client";
 import type { ImageExportOptions, Packed } from "../worker/pdf.worker";
+import type { CompressionLevel } from "@pdf-forge/engine";
 import * as Comlink from "comlink";
 import { platform, type PickedFile } from "../platform";
+import { readRecent, forgetRecent, rememberFile, type RecentEntry } from "./recent";
 import {
   askPassword,
   commit,
@@ -271,9 +273,21 @@ export async function openAsNew(files: PickedFile[]) {
         session: s.session + 1,
       }));
       if (pages[0]) requestScroll(pages[0].id);
+      // 最近使ったファイルに覚える（開いた PDF のみ）
+      for (const l of used) if (l.kind === "pdf") void rememberFile(l.file);
     },
     { cancellable: true },
   );
+}
+
+/** 最近使ったファイルを開く */
+export async function openRecent(entry: RecentEntry) {
+  const file = await readRecent(entry);
+  if (!file) {
+    await forgetRecent(entry.id);
+    return toast(`${entry.name} を開けません（ブラウザに残っていません）`, "error");
+  }
+  await openAsNew([file]);
 }
 
 /** 今の文書に追加する。PDF なら使うページと挿入位置を選んでもらう（at は既定の挿入位置） */
@@ -658,6 +672,37 @@ export async function saveAs() {
       useEditor.setState({ savedState: doc, saveTarget: result, fileName: stripExt(result.name) });
       toast(`${result.name} に保存しました`);
     }
+    },
+    { cancellable: true },
+  );
+}
+
+/** 大きさの表示（例 1.2 MB） */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** 圧縮して、別のファイルとして保存する（今の文書の保存先・保存状態は変えない） */
+export async function compressAndSave(level: CompressionLevel) {
+  const s = useEditor.getState();
+  const doc = s.history.present;
+  if (!doc.pages.length) return;
+  await withBusy(
+    "圧縮しています…",
+    async (task) => {
+      const r = await cancellableExport(task, (p) => pdf.compress(doc, { title: s.fileName, decorationContext: decorationContext() }, level, p));
+      task.lock();
+      const saved = await platform.saveAs(r.bytes, `${s.fileName || "document"}_圧縮.pdf`);
+      if (!saved) return;
+      const after = r.bytes.byteLength;
+      const rate = Math.round((1 - after / r.before) * 100);
+      toast(
+        rate > 0
+          ? `圧縮して保存しました：${formatBytes(r.before)} → ${formatBytes(after)}（${rate}% 削減）`
+          : `これ以上小さくできませんでした（${formatBytes(after)}）。そのまま保存しました`,
+      );
     },
     { cancellable: true },
   );

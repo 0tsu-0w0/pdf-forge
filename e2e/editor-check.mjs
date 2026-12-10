@@ -430,6 +430,55 @@ try {
   check(ops.fnArray.filter((f) => f === pdfjs.OPS.paintImageXObject).length >= 2, "署名の画像が PDF に入っている");
   await formDoc.cleanup();
 
+  // 作業の自動退避：保存していない変更は、タブを閉じても（再読み込みしても）復元できる
+  await page.getByTestId("rotate-right").click();
+  await page.evaluate(() => window.__pdfForge.flushAutosave());
+  await page.reload();
+  await page.getByTestId("restore-banner").waitFor();
+  await shot("9a-restore-banner");
+  check((await page.getByTestId("restore-banner").textContent()).includes("form-1"), "再読み込みすると、前回の作業の復元を案内する");
+  const recentNames = await page.locator('[data-testid="recent-item"] .recent-name').allTextContents();
+  check(recentNames.join(",") === "form-1.pdf,landscape-2.pdf,jp-100.pdf", `最近使ったファイルの一覧（${recentNames.join(",")}）`);
+  await page.getByTestId("restore-ok").click();
+  await pageCount(1);
+  const restored = await page.evaluate(() => {
+    const s = window.__pdfForge.useEditor.getState();
+    const p = s.history.present.pages[0];
+    return { rotation: p.rotation, images: p.overlays.filter((o) => o.type === "image").length, name: Object.values(s.history.present.formValues ?? {})[0]?.name, dirty: s.history.present !== s.savedState };
+  });
+  check(restored.rotation === 90 && restored.images === 2 && restored.name === "山田 太郎" && restored.dirty, `回転・署名・フォームの値を未保存のまま復元する（${JSON.stringify(restored)}）`);
+  await page.locator(".overlay-image").first().waitFor();
+  check(true, "復元した署名の画像が表示される");
+
+  // 圧縮して保存（画像の多い PDF を「強」で）
+  const [chooserH] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("open").click()]);
+  await chooserH.setFiles([join(fixtures, "heavy-100.pdf")]);
+  await page.locator(".modal").getByRole("button", { name: "破棄して続ける" }).click();
+  await pageCount(100);
+  await page.getByTestId("export-menu").click();
+  await page.getByTestId("menu-compress").click();
+  await page.getByTestId("compress-high").check();
+  await shot("9b-compress-dialog");
+  const [cDl] = await Promise.all([page.waitForEvent("download", { timeout: 180000 }), page.getByTestId("compress-ok").click()]);
+  const cBytes = new Uint8Array(readFileSync(await cDl.path()));
+  const original = statSync(join(fixtures, "heavy-100.pdf")).size;
+  check(cBytes.byteLength < original * 0.8, `強で圧縮すると小さくなる（${(original / 1e6).toFixed(1)}MB → ${(cBytes.byteLength / 1e6).toFixed(1)}MB）`);
+  const cDoc = await pdfjs.getDocument({
+    data: cBytes,
+    standardFontDataUrl: join(root, "node_modules/pdfjs-dist/standard_fonts").replaceAll("\\", "/") + "/",
+  }).promise;
+  const c1 = (await (await cDoc.getPage(1)).getTextContent()).items.map((i) => i.str).join("");
+  check(cDoc.numPages === 100 && c1.includes("画像ページ 1"), `圧縮しても 100ページ・文字はそのまま（${c1.slice(0, 10)}）`);
+  await cDoc.cleanup();
+  check(!(await state()).dirty && (await page.locator(".toast").filter({ hasText: "削減" }).count()) === 1, "圧縮しても今の文書は変わらず、削減量を知らせる");
+
+  // 最近使ったファイルから開き直す
+  await page.getByTestId("recent-menu").click();
+  await page.getByTestId("menu-recent-item").filter({ hasText: "form-1.pdf" }).click();
+  await pageCount(1);
+  await page.locator(".form-layer [data-field]").first().waitFor();
+  check((await page.locator(".form-layer [data-field]").count()) === 7, "最近使ったファイルから開き直す（入力欄も出る）");
+
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {
   failed = true;

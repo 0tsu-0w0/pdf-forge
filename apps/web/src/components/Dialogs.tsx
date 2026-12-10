@@ -16,7 +16,7 @@ import { AlignGrid, HeaderFooterDialog, PageNumberDialog, WatermarkDialog } from
 import { SignatureDialog } from "./SignatureDialog";
 import { CropDialog } from "./CropDialog";
 import { DocPropsDialog } from "./DocPropsDialog";
-import { ExportImagesDialog, SplitDialog } from "./ExportDialogs";
+import { CompressDialog, ExportImagesDialog, SplitDialog } from "./ExportDialogs";
 import { FilesDialog } from "./FilesDialog";
 import { TargetFieldset, useTargetPages } from "./TargetPages";
 import { PageFrame } from "./PageFrame";
@@ -68,6 +68,8 @@ export function Dialogs() {
       return <WatermarkDialog />;
     case "exportImages":
       return <ExportImagesDialog />;
+    case "compress":
+      return <CompressDialog />;
     case "split":
       return <SplitDialog />;
     case "crop":

@@ -6,6 +6,7 @@ import {
   extractSelected,
   insertImagesWithDialog,
   insertPdfWithDialog,
+  openRecent,
   openWithDialog,
   replaceSelectedWithDialog,
   rotateSelected,
@@ -16,6 +17,7 @@ import {
 import { openSearch } from "../state/search";
 import { isAnnotTool, redo, undo, useCanRedo, useCanUndo, useDoc, useEditor, type AnnotTool } from "../state/store";
 import { flattenAllAnnotations, setTool, showAnnotationList } from "../state/annotations";
+import { useRecent } from "../state/recent";
 import { PX_PER_PT_AT_100, zoomStep } from "./Viewer";
 import { pageGeometry } from "@pdf-forge/core";
 
@@ -70,7 +72,24 @@ export interface MenuItem {
 }
 
 /** ボタンを押すと下に開く項目の一覧 */
-function Menu({ label, icon, items, disabled, testId, pressed }: { label: string; icon: ReactNode; items: MenuItem[]; disabled?: boolean; testId?: string; pressed?: boolean }) {
+function Menu({
+  label,
+  icon,
+  items,
+  disabled,
+  testId,
+  pressed,
+  compact,
+}: {
+  label: string;
+  icon: ReactNode;
+  items: MenuItem[];
+  disabled?: boolean;
+  testId?: string;
+  pressed?: boolean;
+  /** 文字を出さずアイコンだけにする */
+  compact?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const ref = useRef<HTMLDivElement>(null);
@@ -107,7 +126,8 @@ function Menu({ label, icon, items, disabled, testId, pressed }: { label: string
       }}
     >
       <button
-        className={`tool-btn ${open || pressed ? "is-pressed" : ""}`}
+        className={`tool-btn ${open || pressed ? "is-pressed" : ""} ${compact ? "is-compact" : ""}`}
+        aria-label={compact ? label : undefined}
         onClick={(e) => {
           // ツールバーは横にスクロールするので、メニューは画面に対して置く
           const r = e.currentTarget.getBoundingClientRect();
@@ -123,7 +143,7 @@ function Menu({ label, icon, items, disabled, testId, pressed }: { label: string
         <span className="tool-icon" aria-hidden>
           {icon}
         </span>
-        <span className="tool-label">{label} ▾</span>
+        {!compact && <span className="tool-label">{label} ▾</span>}
       </button>
       {open && (
         <div className="menu" role="menu" aria-label={label} style={pos}>
@@ -192,6 +212,7 @@ const icons = {
   stamp: <I d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM9 17h6M10 7h4M12 7v6" />,
   sign: <I d="M3 17c3-1 4-8 6-8s0 8 2 8 3-4 4-4 1 3 3 3M3 21h18" />,
   annot: <I d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4M14 20h6" />,
+  recent: <I d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2" />,
   props: <I d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" />,
 };
 
@@ -225,15 +246,24 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
   };
 
   const decorations = doc.decorations ?? {};
-  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature") => useEditor.setState({ dialog: { kind } });
+  const recent = useRecent((s) => s.entries);
+  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature" | "compress") => useEditor.setState({ dialog: { kind } });
   const target = selCount > 1 ? `${selCount}ページ` : "ページ";
 
   return (
     <div className="toolbar" role="toolbar" aria-label="ツールバー">
       <Group label="ファイル">
         <Btn label="開く" icon={icons.open} onClick={openWithDialog} shortcut="Ctrl+O" testId="open" />
+        <Menu
+          label="最近使ったファイル"
+          icon={icons.recent}
+          compact
+          disabled={!recent.length}
+          testId="recent-menu"
+          items={recent.map((e) => ({ label: e.name, onClick: () => void openRecent(e), testId: "menu-recent-item" }))}
+        />
         <Btn label="保存" icon={icons.save} onClick={save} disabled={!hasDoc} shortcut="Ctrl+S" testId="save" />
-        <Btn label="別名で保存" icon={icons.saveAs} onClick={saveAs} disabled={!hasDoc} shortcut="Ctrl+Shift+S" />
+        <Btn label="別名で保存" icon={icons.saveAs} onClick={saveAs} disabled={!hasDoc} shortcut="Ctrl+Shift+S" compact />
       </Group>
       <Group label="取り消し">
         <Btn label="元に戻す" icon={icons.undo} onClick={undo} disabled={!canUndo} shortcut="Ctrl+Z" testId="undo" compact />
@@ -284,6 +314,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
             { label: `選んだ${target}を抜き出す…`, onClick: extractSelected, disabled: !hasTarget },
             { label: "PDFを分割…", onClick: () => openDialog("split"), disabled: doc.pages.length < 2, testId: "menu-split" },
             { label: "画像に書き出す…", onClick: () => openDialog("exportImages"), testId: "menu-images" },
+            { label: "圧縮して保存…", onClick: () => openDialog("compress"), testId: "menu-compress" },
           ]}
         />
         <Btn label="文書の設定" icon={icons.props} onClick={() => openDialog("docProps")} disabled={!hasDoc} testId="doc-props" compact />

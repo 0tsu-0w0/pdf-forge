@@ -43,6 +43,7 @@ export type Dialog =
   | { kind: "split" }
   | { kind: "crop" }
   | { kind: "signature" }
+  | { kind: "compress" }
   | { kind: "password"; fileName: string; retry: boolean; resolve: (pw: string | null) => void }
   | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void }
   | ({ kind: "files"; resolve: (r: FilesResult | null) => void } & FilesRequest);
