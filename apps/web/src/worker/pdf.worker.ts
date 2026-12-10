@@ -10,6 +10,9 @@ import * as Comlink from "comlink";
 import { zipSync } from "fflate";
 import { decorationChars, type DecorationContext, type DocumentMetadata, type DocumentState, type FormWidget, type ImageInfo, type OutlineItem, type SourceInfo } from "@pdf-forge/core";
 import {
+  applyDocInfo,
+  compressPdf,
+  type CompressionLevel,
   exportDocument,
   ExportAbortedError,
   FontSubsetter,
@@ -43,7 +46,15 @@ const font = () =>
 
 const sources = new Map<string, ExportSource & { doc: PdfDocument }>();
 const images = new Map<string, ExportImage & ImageInfo>();
+/** 入力欄（フォーム）のある元ファイル */
+const formSources = new Set<string>();
 let seq = 0;
+
+/** 渡された id（s12・i3 など）より後の番号を使うようにする */
+function reserveId(id: string) {
+  const n = Number(id.slice(1));
+  if (Number.isFinite(n) && n > seq) seq = n;
+}
 let exporting: AbortController | null = null;
 
 export interface OpenedSource {
@@ -58,6 +69,22 @@ export type OpenResult = ({ ok: true } & OpenedSource) | { ok: false; reason: "p
 export interface ExportRequest {
   title?: string;
   decorationContext: DecorationContext;
+}
+
+export interface CompressResult {
+  bytes: Uint8Array;
+  /** 圧縮しないで保存したときの大きさ */
+  before: number;
+  /** 縮めた画像の数 */
+  images: number;
+}
+
+/** RGBA → JPEG（ブラウザの符号化を使う） */
+async function encodeJpeg(rgba: Uint8Array, width: number, height: number, quality: number): Promise<Uint8Array> {
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer as ArrayBuffer, rgba.byteOffset, rgba.byteLength), width, height), 0, 0);
+  const blob = await canvas.convertToBlob({ type: "image/jpeg", quality });
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 export interface ImageExportOptions {
@@ -97,7 +124,7 @@ async function exclusive<T>(onProgress: Progress | undefined, fn: (signal: Abort
   }
 }
 
-async function exportPdf(state: DocumentState, req: ExportRequest, signal: AbortSignal, onProgress?: Progress, extra: { security?: null } = {}) {
+async function exportPdf(state: DocumentState, req: ExportRequest, signal: AbortSignal, onProgress?: Progress, extra: { security?: null; inPlace?: boolean } = {}) {
   const e = await engine();
   const hasText =
     state.pages.some((p) => p.overlays.some((o) => o.type === "text" && o.text.trim())) ||
@@ -131,7 +158,8 @@ const api = {
     await engine();
   },
 
-  async openSource(bytes: Uint8Array, name: string, password?: string): Promise<OpenResult> {
+  /** 元ファイルを開く。id を渡せばその id で登録する（自動退避からの復元で、文書の参照を保つため） */
+  async openSource(bytes: Uint8Array, name: string, password?: string, requestedId?: string): Promise<OpenResult> {
     const e = await engine();
     let doc: PdfDocument;
     try {
@@ -140,7 +168,8 @@ const api = {
       if (err instanceof PasswordError) return { ok: false, reason: "password", message: err.message };
       return { ok: false, reason: "invalid", message: (err as Error).message };
     }
-    const id = `s${++seq}`;
+    const id = requestedId ?? `s${++seq}`;
+    reserveId(id);
     sources.set(id, { bytes, password, doc });
     const pages = Array.from({ length: doc.pageCount }, (_, i) => ({ size: doc.pageSize(i) }));
     const metadata: DocumentMetadata = {
@@ -161,6 +190,7 @@ const api = {
     } catch {
       // 壊れたフォームは無視する（入力できないだけ）
     }
+    if (fields.length) formSources.add(id);
     return { ok: true, source: { id, name, pageCount: pages.length, pages, outline, ...(fields.length ? { fields } : {}) }, encrypted: doc.isEncrypted, metadata };
   },
 
@@ -199,7 +229,7 @@ const api = {
   },
 
   /** 画像を登録する。PNG/JPEG 以外は PNG に変換する */
-  async addImage(bytes: Uint8Array, mime: string): Promise<ImageInfo> {
+  async addImage(bytes: Uint8Array, mime: string, requestedId?: string): Promise<ImageInfo> {
     const blob = new Blob([bytes as BlobPart], { type: mime });
     const bitmap = await createImageBitmap(blob);
     let kind: ExportImage["kind"];
@@ -212,7 +242,8 @@ const api = {
       data = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
       kind = "png";
     }
-    const info: ImageInfo = { id: `i${++seq}`, width: bitmap.width, height: bitmap.height };
+    const info: ImageInfo = { id: requestedId ?? `i${++seq}`, width: bitmap.width, height: bitmap.height };
+    reserveId(info.id);
     bitmap.close();
     images.set(info.id, { ...info, bytes: data, kind });
     return info;
@@ -223,6 +254,33 @@ const api = {
     return exclusive(onProgress, async (signal) => {
       const bytes = await exportPdf(state, req, signal, onProgress && ((d, t) => void onProgress(d, t)));
       return Comlink.transfer(bytes, [bytes.buffer as ArrayBuffer]);
+    });
+  },
+
+  /**
+   * 圧縮して書き出す。画像を縮め、フォームがなければページを取り込み直して使っていないオブジェクトを落とす。
+   * パスワード保護は最後に付け直す。
+   */
+  async compress(state: DocumentState, req: ExportRequest, level: CompressionLevel, onProgress?: Progress): Promise<CompressResult> {
+    return exclusive(onProgress, async (signal) => {
+      const n = state.pages.length;
+      const hasForms = state.pages.some((p) => p.content.kind === "pdf" && formSources.has(p.content.sourceId));
+      const total = n * 3;
+      const report = (base: number) => onProgress && ((d: number) => void onProgress(base + d, total));
+      const normal = await exportPdf(state, req, signal, report(0));
+      // フォームの入力欄は、元文書に直接書き込む保存でないと崩れることがあるので、そのときは取り込み直さない
+      const pruned = hasForms ? normal : await exportPdf(state, req, signal, report(n), { security: null, inPlace: false });
+      const plain = hasForms ? await exportPdf(state, req, signal, report(n), { security: null }) : pruned;
+      const e = await engine();
+      const r = await compressPdf(e, plain, level, encodeJpeg, {
+        signal,
+        onProgress: report(2 * n),
+        finish: (doc) => applyDocInfo(doc, state, { title: req.title }),
+      });
+      // 小さくならなければ、ふつうに保存したものを使う
+      const bytes = r.bytes.byteLength < normal.byteLength ? r.bytes : normal;
+      const result: CompressResult = { bytes, before: normal.byteLength, images: bytes === normal ? 0 : r.images };
+      return Comlink.transfer(result, [bytes.buffer as ArrayBuffer]);
     });
   },
 
@@ -277,10 +335,36 @@ const api = {
     exporting?.abort();
   },
 
+  /** 元ファイル・画像のバイト列（作業の自動退避用）。パスワード付きの元ファイルは encrypted に id を入れ、中身は返さない */
+  async resourceBytes(sourceIds: string[], imageIds: string[]): Promise<{
+    sources: { id: string; bytes: Uint8Array }[];
+    images: { id: string; bytes: Uint8Array; mime: string }[];
+    encrypted: string[];
+  }> {
+    const encrypted = sourceIds.filter((id) => sources.get(id)?.password);
+    return {
+      sources: sourceIds.flatMap((id) => {
+        const s = sources.get(id);
+        return s && !s.password ? [{ id, bytes: s.bytes }] : [];
+      }),
+      images: imageIds.flatMap((id) => {
+        const img = images.get(id);
+        return img ? [{ id, bytes: img.bytes, mime: `image/${img.kind}` }] : [];
+      }),
+      encrypted,
+    };
+  },
+
+  /** パスワード付きの元ファイル */
+  async encryptedSources(ids: string[]): Promise<string[]> {
+    return ids.filter((id) => sources.get(id)?.password);
+  },
+
   async closeSources(ids: string[]): Promise<void> {
     for (const id of ids) {
       sources.get(id)?.doc.close();
       sources.delete(id);
+      formSources.delete(id);
     }
   },
 };

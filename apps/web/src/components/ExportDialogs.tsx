@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { formatPageRange, outlineSplitStarts, pageGeometry, rangeIndices, splitParts } from "@pdf-forge/core";
-import { exportImages, splitDocumentToFiles } from "../state/actions";
+import { compressAndSave, exportImages, splitDocumentToFiles } from "../state/actions";
+import type { CompressionLevel } from "@pdf-forge/engine";
 import { getDoc, useEditor } from "../state/store";
 import { Modal } from "./Dialogs";
 import { useDocumentOutline } from "./OutlinePanel";
@@ -167,6 +168,48 @@ export function SplitDialog() {
         </p>
       )}
       {!error && parts.length === 1 && <p className="hint small">これでは分割されません（1つのファイルのままです）。</p>}
+    </Modal>
+  );
+}
+
+const LEVELS: { value: CompressionLevel; label: string; note: string }[] = [
+  { value: "high", label: "強", note: "画像を 100dpi まで縮め、JPEG の画質も下げる。画面で読むだけなら十分" },
+  { value: "medium", label: "中", note: "画像を 150dpi まで縮める。画面でも印刷でもおおむねきれい" },
+  { value: "low", label: "弱", note: "220dpi を超える画像だけ縮める。見た目はほとんど変わらない" },
+];
+
+export function CompressDialog() {
+  const [level, setLevel] = useState<CompressionLevel>("medium");
+  const submit = () => {
+    close();
+    void compressAndSave(level);
+  };
+  return (
+    <Modal
+      title="圧縮して保存"
+      onClose={close}
+      footer={
+        <>
+          <span className="spacer" />
+          <button onClick={close}>キャンセル</button>
+          <button className="primary" onClick={submit} data-testid="compress-ok">
+            圧縮して保存
+          </button>
+        </>
+      }
+    >
+      <p className="hint">画像を縮めて JPEG にし、使われていないデータを取り除きます。今の文書は変わらず、別のファイルとして保存します。</p>
+      <div className="radio-list" role="radiogroup" aria-label="圧縮の強さ">
+        {LEVELS.map((l) => (
+          <label key={l.value} className="radio-row">
+            <input type="radio" name="compress-level" value={l.value} checked={level === l.value} onChange={() => setLevel(l.value)} data-testid={`compress-${l.value}`} />
+            <span>
+              <strong>{l.label}</strong>
+              <span className="hint">{l.note}</span>
+            </span>
+          </label>
+        ))}
+      </div>
     </Modal>
   );
 }

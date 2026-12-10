@@ -122,8 +122,8 @@ input[aria-invalid="true"] {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding-right: 6px;
-  margin-right: 2px;
+  padding-right: 4px;
+  margin-right: 1px;
   border-right: 1px solid var(--border);
 }
 .tool-group:last-child {
@@ -1281,4 +1281,121 @@ select.form-field:focus {
 }
 .sig-keep {
   margin-right: auto;
+}
+
+/* 圧縮の強さ */
+.radio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.radio-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.radio-row:has(input:checked) {
+  border-color: var(--select);
+  background: var(--select-weak);
+}
+.radio-row input {
+  margin-top: 3px;
+}
+.radio-row > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ---- 前回の作業・最近使ったファイル ---- */
+.restore-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  padding: 12px 14px;
+  margin-bottom: 20px;
+  background: var(--panel);
+  border: 1px solid var(--select);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.restore-banner > div {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.recent {
+  margin-top: 24px;
+  text-align: left;
+}
+.recent-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.recent h2 {
+  font-size: 14px;
+  margin: 0 0 8px;
+}
+.recent ul {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
+}
+.recent li {
+  display: flex;
+  align-items: stretch;
+}
+.recent li + li {
+  border-top: 1px solid var(--border);
+}
+.recent-item {
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+.recent-item:hover {
+  background: var(--panel-2);
+}
+.recent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent-remove {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 12px;
+}
+.recent-remove:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+button.link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--focus);
+  font-size: 12px;
+  text-decoration: underline;
 }

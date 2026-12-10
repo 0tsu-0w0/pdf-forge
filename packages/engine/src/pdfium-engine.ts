@@ -152,7 +152,33 @@ export class PdfiumEngine {
   };
 }
 
-export type MetaKey = "Title" | "Author" | "Subject" | "Keywords" | "Creator" | "Producer";
+/** FPDF_PAGEOBJ_IMAGE / FPDF_PAGEOBJ_FORM */
+const PAGEOBJ_IMAGE = 3;
+const PAGEOBJ_FORM = 5;
+/** FPDFBitmap_Gray / BGR / BGRx / BGRA */
+const BITMAP_GRAY = 1;
+const BITMAP_BGR = 2;
+const BITMAP_BGRA = 4;
+
+/** replaceImages で渡す画像の情報 */
+export interface PdfImage {
+  /** 画素数 */
+  width: number;
+  height: number;
+  /** ページ上での解像度（dpi、縦横の大きいほう） */
+  dpi: number;
+  bitsPerPixel: number;
+  /** 圧縮方式（例 "DCTDecode"、"FlateDecode"） */
+  filters: string[];
+  /** 埋め込まれている（圧縮済みの）バイト数 */
+  rawSize: number;
+  /** 透明（マスク・不透明度）があるか */
+  transparent: boolean;
+  /** 画素を取り出す（RGBA）。取り出せなければ null */
+  pixels(): { width: number; height: number; rgba: Uint8Array } | null;
+}
+
+export type MetaKey ="Title" | "Author" | "Subject" | "Keywords" | "Creator" | "Producer";
 
 const alpha = (opacity: number) => Math.round(Math.max(0, Math.min(1, opacity)) * 255);
 
@@ -857,6 +883,102 @@ export class PdfDocument {
     const bytes = this.engine._alloc.heap().slice(p, p + len - 2);
     this.engine._alloc.free(p);
     return new TextDecoder("utf-16le").decode(bytes);
+  }
+
+  /**
+   * ページ上の画像（フォームXObjectの中も含む）を順に fn に渡し、fn が JPEG のバイト列を返したら差し替える。
+   * 差し替えたらページの内容を作り直す（配置はそのまま）。
+   * 戻り値は差し替えた数。
+   */
+  async replaceImages(index: number, fn: (image: PdfImage) => Promise<Uint8Array | null>): Promise<number> {
+    const page = this.m.FPDF_LoadPage(this.ptr, index);
+    if (!page) throw new Error(`ページ ${index + 1} を読み込めません`);
+    const a = this.engine._alloc;
+    const objs: number[] = [];
+    const collect = (count: number, get: (i: number) => number) => {
+      for (let i = 0; i < count; i++) {
+        const obj = get(i);
+        const type = this.m.FPDFPageObj_GetType(obj);
+        if (type === PAGEOBJ_IMAGE) objs.push(obj);
+        else if (type === PAGEOBJ_FORM) collect(this.m.FPDFFormObj_CountObjects(obj), (k) => this.m.FPDFFormObj_GetObject(obj, k));
+      }
+    };
+    const pagePtr = a.malloc(4);
+    let replaced = 0;
+    try {
+      collect(this.m.FPDFPage_CountObjects(page), (i) => this.m.FPDFPage_GetObject(page, i));
+      new Int32Array(a.heap().buffer, pagePtr, 1)[0] = page;
+      for (const obj of objs) {
+        const meta = a.malloc(28);
+        const ok = this.m.FPDFImageObj_GetImageMetadata(obj, page, meta);
+        const u32 = new Uint32Array(a.heap().buffer, meta, 7);
+        const f32 = new Float32Array(a.heap().buffer, meta, 7);
+        const info = { width: u32[0], height: u32[1], dpi: Math.max(f32[2], f32[3]), bitsPerPixel: u32[4] };
+        a.free(meta);
+        if (!ok || !info.width || !info.height) continue;
+        const filters: string[] = [];
+        for (let k = 0, n = this.m.FPDFImageObj_GetImageFilterCount(obj); k < n; k++) {
+          const len = this.m.FPDFImageObj_GetImageFilter(obj, k, 0, 0);
+          const buf = a.malloc(len);
+          this.m.FPDFImageObj_GetImageFilter(obj, k, buf, len);
+          filters.push(new TextDecoder().decode(a.heap().subarray(buf, buf + len - 1)));
+          a.free(buf);
+        }
+        const image: PdfImage = {
+          ...info,
+          filters,
+          rawSize: this.m.FPDFImageObj_GetImageDataRaw(obj, 0, 0),
+          transparent: this.m.FPDFPageObj_HasTransparency(obj),
+          pixels: () => this.imagePixels(obj),
+        };
+        const jpeg = await fn(image);
+        if (!jpeg) continue;
+        const ptr = a.copyIn(jpeg);
+        const set = this.m.EPDFImageObj_SetJpeg(pagePtr, 1, obj, ptr, jpeg.byteLength);
+        // 埋め込みは保存時に読むので、保存まで解放しない
+        this.retained.push(ptr);
+        if (set) replaced++;
+      }
+      // 差し替えた画像は新しいストリームになるので、ページの内容を書き直して参照させる
+      if (replaced) this.m.FPDFPage_GenerateContent(page);
+      return replaced;
+    } finally {
+      a.free(pagePtr);
+      this.m.FPDF_ClosePage(page);
+    }
+  }
+
+  /** 画像の画素（マスクは含まない）を RGBA で */
+  private imagePixels(obj: number): { width: number; height: number; rgba: Uint8Array } | null {
+    const bmp = this.m.FPDFImageObj_GetBitmap(obj);
+    if (!bmp) return null;
+    try {
+      const width = this.m.FPDFBitmap_GetWidth(bmp);
+      const height = this.m.FPDFBitmap_GetHeight(bmp);
+      const stride = this.m.FPDFBitmap_GetStride(bmp);
+      const format = this.m.FPDFBitmap_GetFormat(bmp);
+      const bpp = format === BITMAP_GRAY ? 1 : format === BITMAP_BGR ? 3 : 4;
+      if (format < BITMAP_GRAY || format > BITMAP_BGRA) return null;
+      const buf = this.m.FPDFBitmap_GetBuffer(bmp);
+      const heap = this.engine._alloc.heap();
+      const rgba = new Uint8Array(width * height * 4);
+      for (let y = 0; y < height; y++) {
+        let s = buf + y * stride;
+        let d = y * width * 4;
+        for (let x = 0; x < width; x++, s += bpp, d += 4) {
+          if (bpp === 1) rgba[d] = rgba[d + 1] = rgba[d + 2] = heap[s];
+          else {
+            rgba[d] = heap[s + 2];
+            rgba[d + 1] = heap[s + 1];
+            rgba[d + 2] = heap[s];
+          }
+          rgba[d + 3] = 255;
+        }
+      }
+      return { width, height, rgba };
+    } finally {
+      this.m.FPDFBitmap_Destroy(bmp);
+    }
   }
 
   /** 文字列の幅（pt）。フォントは loadFont の戻り値 */

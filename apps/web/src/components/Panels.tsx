@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { formatPageRange, pageGeometry, parsePageRange, ptToMm } from "@pdf-forge/core";
-import { deleteOverlay, imagesToPdfWithDialog, openWithDialog, patchOverlay, selectByIndices } from "../state/actions";
+import { deleteOverlay, imagesToPdfWithDialog, openRecent, openWithDialog, patchOverlay, selectByIndices, formatBytes } from "../state/actions";
+import { discardPendingSession, restorePendingSession, useAutosave } from "../state/autosave";
+import { clearRecent, forgetRecent, useRecent } from "../state/recent";
 import { dismissToast, getDoc, useDoc, useEditor, useIsDirty } from "../state/store";
 import { OutlinePanel, useDocumentOutline } from "./OutlinePanel";
 import { AnnotationList, AnnotationProps } from "./AnnotationPanel";
@@ -192,6 +194,7 @@ export function Home() {
   return (
     <div className="home">
       <div className="home-inner">
+        <RestoreBanner />
         <h1>pdf-forge</h1>
         <p className="home-lead">PDFの結合・ページの削除や並べ替え・サイズ変更・書き込みを、手元だけで行えます。ファイルは外部に送信されません。</p>
         <div className="home-actions">
@@ -208,8 +211,69 @@ export function Home() {
           </button>
         </div>
         <p className="home-drop">ここに PDF や画像をドラッグ＆ドロップしても開けます</p>
+        <RecentFiles />
       </div>
     </div>
+  );
+}
+
+/** 日時の表示（例 12/10 14:05） */
+export function formatWhen(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 前回保存せずに閉じた作業の案内 */
+function RestoreBanner() {
+  const pending = useAutosave((s) => s.pending);
+  if (!pending) return null;
+  return (
+    <div className="restore-banner" role="region" aria-label="前回の作業" data-testid="restore-banner">
+      <div>
+        <strong>保存していない前回の作業があります</strong>
+        <span className="hint">
+          {pending.fileName || "無題"}（{pending.pageCount}ページ・{formatWhen(pending.savedAt)}）
+        </span>
+      </div>
+      <button className="primary" onClick={() => void restorePendingSession()} data-testid="restore-ok">
+        復元する
+      </button>
+      <button onClick={() => void discardPendingSession()} data-testid="restore-discard">
+        破棄
+      </button>
+    </div>
+  );
+}
+
+function RecentFiles() {
+  const entries = useRecent((s) => s.entries);
+  if (!entries.length) return null;
+  return (
+    <section className="recent" aria-label="最近使ったファイル">
+      <div className="recent-head">
+        <h2>最近使ったファイル</h2>
+        <button className="link" onClick={() => void clearRecent()} data-testid="recent-clear">
+          一覧を消す
+        </button>
+      </div>
+      <ul data-testid="recent-list">
+        {entries.map((e) => (
+          <li key={e.id}>
+            <button className="recent-item" onClick={() => void openRecent(e)} title={`${e.name} を開く`} data-testid="recent-item">
+              <span className="recent-name">{e.name}</span>
+              <span className="hint">
+                {formatBytes(e.size)}・{formatWhen(e.openedAt)}
+              </span>
+            </button>
+            <button className="recent-remove" onClick={() => void forgetRecent(e.id)} aria-label={`${e.name} を一覧から外す`} title="一覧から外す" data-testid="recent-remove">
+              ×
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="hint">一覧とファイルの中身はこのブラウザの中にだけ保存されます。</p>
+    </section>
   );
 }
 
