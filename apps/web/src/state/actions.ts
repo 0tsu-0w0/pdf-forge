@@ -538,6 +538,25 @@ export async function addImageToActivePage() {
   });
 }
 
+/** 署名の画像を表示中のページの中央に置く（幅 150pt まで）。そのあとドラッグで動かせる */
+export async function placeSignature(bytes: Uint8Array) {
+  const pageId = useEditor.getState().activePageId;
+  if (!pageId) return toast("署名を置くページを選んでください", "error");
+  await withBusy("署名を置いています…", async () => {
+    const page = getDoc().pages.find((p) => p.id === pageId);
+    if (!page) return;
+    const { size } = pageGeometry(page);
+    const info = await registerImage({ name: "signature.png", bytes, mime: "image/png", target: null });
+    // 画面で描いた大きさ（CSS px）を pt とみなし、大きすぎれば縮める
+    const s = Math.min(150 / info.width, 60 / info.height, (size.width * 0.5) / info.width, 1);
+    const w = info.width * s;
+    const h = info.height * s;
+    const overlay: ImageOverlay = { id: newId("o"), type: "image", imageId: info.id, x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h };
+    commit((d) => addOverlay(d, pageId, overlay), { selectedOverlay: { pageId, overlayId: overlay.id }, tool: "select" });
+    requestScroll(pageId);
+  });
+}
+
 export function patchOverlay(pageId: string, overlayId: string, patch: Parameters<typeof updateOverlay>[3]) {
   commit((d) => updateOverlay(d, pageId, overlayId, patch));
 }

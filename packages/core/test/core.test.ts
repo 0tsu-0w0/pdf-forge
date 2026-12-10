@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  currentFormValue,
+  setFormValue,
+  type FormWidget,
   addAnnotation,
   annotationBounds,
   contentToDisplayMatrix,
@@ -445,5 +448,24 @@ describe("注釈", () => {
     const dup = duplicatePages({ ...s, metadata: { title: "t" } }, [b]);
     expect(dup.state.metadata?.title).toBe("t");
     expect(dup.state.pages[2].annotations?.[0].id).not.toBe("r");
+  });
+});
+
+describe("フォーム", () => {
+  const rect = { left: 0, top: 0, right: 10, bottom: 10 };
+  const fields: FormWidget[] = [
+    { page: 0, name: "name", type: "text", rect, value: "初期" },
+    { page: 0, name: "ok", type: "checkbox", rect, value: "Off", checked: false, exportValue: "Yes" },
+    { page: 0, name: "plan", type: "radio", rect, value: "A", checked: true, exportValue: "A" },
+    { page: 0, name: "plan", type: "radio", rect, value: "A", checked: false, exportValue: "B" },
+  ];
+  it("初期値と入力した値", () => {
+    let s: DocumentState = { pages: [], metadata: { title: "t" } };
+    expect(fields.map((f) => currentFormValue(s, "s", f, fields))).toEqual(["初期", false, "A", "A"]);
+    s = setFormValue(s, "s", "plan", "B");
+    s = setFormValue(s, "s", "ok", true);
+    expect(fields.map((f) => currentFormValue(s, "s", f, fields))).toEqual(["初期", true, "B", "B"]);
+    expect(currentFormValue(s, "other", fields[1], fields)).toBe(false);
+    expect(s.metadata?.title).toBe("t");
   });
 });
