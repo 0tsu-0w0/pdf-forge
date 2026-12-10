@@ -22,7 +22,15 @@ import {
 } from "@pdf-forge/core";
 import type { SaveTarget } from "../platform";
 
-export type Tool = "select" | "text";
+/** 注釈を描く道具 */
+export type AnnotTool = "highlight" | "underline" | "strikeout" | "rect" | "ellipse" | "line" | "arrow" | "ink" | "note";
+export type Tool = "select" | "text" | AnnotTool;
+export const isAnnotTool = (t: Tool): t is AnnotTool => t !== "select" && t !== "text";
+
+export interface AnnotationRef {
+  pageId: string;
+  id: string;
+}
 
 export type Dialog =
   | { kind: "resize" }
@@ -115,6 +123,11 @@ export interface EditorState {
   activePageId: string | null;
   selectedOverlay: OverlayRef | null;
   editingOverlay: OverlayRef | null;
+  selectedAnnotation: AnnotationRef | null;
+  /** 本文を編集中のコメント */
+  editingNote: AnnotationRef | null;
+  /** 左の一覧のタブ */
+  sidebarTab: "pages" | "outline" | "annotations";
   tool: Tool;
   /** 表示倍率（1 = 100%） */
   zoom: number;
@@ -142,6 +155,9 @@ export const useEditor = create<EditorState>(() => ({
   activePageId: null,
   selectedOverlay: null,
   editingOverlay: null,
+  selectedAnnotation: null,
+  editingNote: null,
+  sidebarTab: "pages",
   tool: "select",
   zoom: 1,
   fileName: "",
@@ -172,9 +188,15 @@ function reconcile(s: EditorState, doc: DocumentState): Partial<EditorState> {
   const activePageId = s.activePageId && ids.has(s.activePageId) ? s.activePageId : (selection[0] ?? doc.pages[0]?.id ?? null);
   const page = s.selectedOverlay && doc.pages.find((p) => p.id === s.selectedOverlay!.pageId);
   const overlayAlive = page && page.overlays.some((o) => o.id === s.selectedOverlay!.overlayId);
+  const annPage = s.selectedAnnotation && doc.pages.find((p) => p.id === s.selectedAnnotation!.pageId);
+  const annAlive = !!annPage?.annotations?.some((a) => a.id === s.selectedAnnotation!.id && !a.flattened);
+  const notePage = s.editingNote && doc.pages.find((p) => p.id === s.editingNote!.pageId);
+  const noteAlive = !!notePage?.annotations?.some((a) => a.id === s.editingNote!.id && !a.flattened);
   return {
     selection,
     activePageId,
+    selectedAnnotation: annAlive ? s.selectedAnnotation : null,
+    editingNote: noteAlive ? s.editingNote : null,
     anchor: s.anchor && ids.has(s.anchor) ? s.anchor : null,
     selectedOverlay: overlayAlive ? s.selectedOverlay : null,
     editingOverlay: overlayAlive ? s.editingOverlay : null,

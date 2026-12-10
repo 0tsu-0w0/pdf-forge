@@ -14,7 +14,8 @@ import {
   shiftSelected,
 } from "../state/actions";
 import { openSearch } from "../state/search";
-import { redo, undo, useCanRedo, useCanUndo, useDoc, useEditor } from "../state/store";
+import { isAnnotTool, redo, undo, useCanRedo, useCanUndo, useDoc, useEditor, type AnnotTool } from "../state/store";
+import { flattenAllAnnotations, setTool, showAnnotationList } from "../state/annotations";
 import { PX_PER_PT_AT_100, zoomStep } from "./Viewer";
 import { pageGeometry } from "@pdf-forge/core";
 
@@ -69,7 +70,7 @@ export interface MenuItem {
 }
 
 /** ボタンを押すと下に開く項目の一覧 */
-function Menu({ label, icon, items, disabled, testId }: { label: string; icon: ReactNode; items: MenuItem[]; disabled?: boolean; testId?: string }) {
+function Menu({ label, icon, items, disabled, testId, pressed }: { label: string; icon: ReactNode; items: MenuItem[]; disabled?: boolean; testId?: string; pressed?: boolean }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const ref = useRef<HTMLDivElement>(null);
@@ -106,7 +107,7 @@ function Menu({ label, icon, items, disabled, testId }: { label: string; icon: R
       }}
     >
       <button
-        className={`tool-btn ${open ? "is-pressed" : ""}`}
+        className={`tool-btn ${open || pressed ? "is-pressed" : ""}`}
         onClick={(e) => {
           // ツールバーは横にスクロールするので、メニューは画面に対して置く
           const r = e.currentTarget.getBoundingClientRect();
@@ -189,7 +190,20 @@ const icons = {
   grid: <I d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />,
   pages: <I d="M7 3h10v8H7zM7 13h10v8H7z" />,
   stamp: <I d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM9 17h6M10 7h4M12 7v6" />,
+  annot: <I d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4M14 20h6" />,
   props: <I d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" />,
+};
+
+const ANNOT_TOOL_LABELS: Record<AnnotTool, string> = {
+  highlight: "ハイライト",
+  underline: "下線",
+  strikeout: "取り消し線",
+  rect: "矩形",
+  ellipse: "楕円",
+  line: "直線",
+  arrow: "矢印",
+  ink: "手書き",
+  note: "コメント",
 };
 
 export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v: "pages" | "grid") => void }) {
@@ -283,7 +297,27 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
           shortcut="T"
           testId="text-tool"
         />
-        <Btn label="画像" icon={icons.image} onClick={addImageToActivePage} disabled={!hasTarget} />
+        <Btn label="画像" title="画像を置く" icon={icons.image} onClick={addImageToActivePage} disabled={!hasTarget} compact />
+        <Menu
+          label="注釈"
+          icon={icons.annot}
+          disabled={!hasDoc}
+          pressed={isAnnotTool(tool)}
+          testId="annot-menu"
+          items={[
+            ...(Object.keys(ANNOT_TOOL_LABELS) as AnnotTool[]).map((t) => ({
+              label: ANNOT_TOOL_LABELS[t],
+              checked: tool === t,
+              testId: `annot-tool-${t}`,
+              onClick: () => {
+                if (view === "grid") setView("pages");
+                setTool(t);
+              },
+            })),
+            { label: "注釈の一覧", onClick: () => showAnnotationList(), testId: "menu-annot-list" },
+            { label: "注釈を確定（フラット化）…", onClick: flattenAllAnnotations, testId: "menu-annot-flatten" },
+          ]}
+        />
       </Group>
       <div className="toolbar-spacer" />
       <Group label="表示">

@@ -210,6 +210,88 @@ describe("exportDocument", () => {
     });
   });
 
+  describe("注釈", () => {
+    function annotated(rotation: 0 | 90 = 0, flattened = false) {
+      const base = makePdf("N", [A4]);
+      const info = sourceInfo("n", base);
+      let s: DocumentState = { pages: pagesFromSource(info) };
+      if (rotation) s = rotatePages(s, [s.pages[0].id], rotation);
+      // 元ページの座標（左上 100〜200）に赤い太枠、(300, 300) から下に向けて黄色のハイライト
+      s.pages[0].annotations = [
+        { id: "r", type: "shape", shape: "rect", color: "#ff0000", from: [100, 100], to: [200, 200], width: 10, flattened },
+        { id: "h", type: "markup", kind: "highlight", color: "#ffff00", rects: [{ left: 300, top: 300, right: 400, bottom: 320 }], text: "abc", flattened },
+        { id: "c", type: "note", color: "#ffd400", at: [450, 50], text: "メモ", flattened },
+        { id: "i", type: "ink", color: "#0000ff", strokes: [[[50, 500], [150, 520], [250, 500]]], width: 3, flattened },
+        { id: "a", type: "shape", shape: "arrow", color: "#00ff00", from: [50, 600], to: [250, 600], width: 2, flattened },
+      ];
+      return { s, base };
+    }
+
+    it("ドラッグした範囲の文字と矩形（/Rotate 付きでも表示座標）", () => {
+      for (const rot of [0, 1] as const) {
+        const doc = engine.open(makePdf("Txt", [A4], [rot]));
+        // makePdf は回転なしのページ座標 (40, H-60) から 24pt で「Txt-1」と書く
+        // 右に回したページでは、右上に縦向きに並ぶ
+        const p = rot ? ([790, 45] as [number, number]) : ([45, 54] as [number, number]);
+        const q = rot ? ([790, 90] as [number, number]) : ([90, 54] as [number, number]);
+        const r = doc.textRange(0, p, q);
+        expect(r.text.length).toBeGreaterThan(1);
+        expect("Txt-1".startsWith(r.text) || r.text.startsWith("Txt")).toBe(true);
+        expect(r.rects.length).toBe(1);
+        if (!rot) {
+          expect(r.rects[0].top).toBeGreaterThan(30);
+          expect(r.rects[0].bottom).toBeLessThan(70);
+        } else {
+          expect(r.rects[0].left).toBeGreaterThan(770);
+          expect(r.rects[0].top).toBeLessThan(50);
+        }
+        expect(doc.textRange(0, [400, 400], [450, 400]).rects).toEqual([]);
+        doc.close();
+      }
+    });
+
+    it("PDF の注釈として書き出し、見た目も付く", async () => {
+      const { s, base } = annotated();
+      const out = engine.open(await exportDocument(engine, s, new Map([["n", { bytes: base }]]), new Map()));
+      expect(out.annotationSubtypes(0).sort()).toEqual(["highlight", "ink", "ink", "square", "text"]);
+      // 枠の線の上は赤、内側は白
+      expect(pixelAt(out, 0, 102, 150)).toEqual([255, 0, 0]);
+      expect(pixelAt(out, 0, 150, 150)).toEqual([255, 255, 255]);
+      // ハイライトは透けた黄色
+      const [r, g, b] = pixelAt(out, 0, 350, 310);
+      expect(r).toBeGreaterThan(240);
+      expect(g).toBeGreaterThan(240);
+      expect(b).toBeLessThan(200);
+      expect(b).toBeGreaterThan(80);
+      out.close();
+    });
+
+    it("確定（フラット化）すると注釈ではなくページの中身になる", async () => {
+      const { s, base } = annotated(0, true);
+      const out = engine.open(await exportDocument(engine, s, new Map([["n", { bytes: base }]]), new Map()));
+      expect(out.annotationSubtypes(0)).toEqual([]);
+      expect(pixelAt(out, 0, 102, 150)).toEqual([255, 0, 0]);
+      const [, , b] = pixelAt(out, 0, 350, 310);
+      expect(b).toBeLessThan(200);
+      expect(b).toBeGreaterThan(80);
+      out.close();
+    });
+
+    it("ページを回しても中身と一緒に回る", async () => {
+      const { s, base } = annotated(90);
+      const out = engine.open(await exportDocument(engine, s, new Map([["n", { bytes: base }]]), new Map()));
+      // 元の (102, 150) は、右に回すと (H - 150, 102)
+      expect(pixelAt(out, 0, A4.height - 150, 102)).toEqual([255, 0, 0]);
+      expect(pixelAt(out, 0, A4.height - 150, 150)).toEqual([255, 255, 255]);
+      out.close();
+      // サイズ変更（XObject で描く経路）でも同じ場所
+      const resized = resizePages(s, [s.pages[0].id], { width: A4.height, height: A4.width, mode: "fit", margins: { top: 0, right: 0, bottom: 0, left: 0 } });
+      const out2 = engine.open(await exportDocument(engine, resized, new Map([["n", { bytes: base }]]), new Map()));
+      expect(pixelAt(out2, 0, A4.height - 150, 102)).toEqual([255, 0, 0]);
+      out2.close();
+    });
+  });
+
   describe("切り抜き", () => {
     /** 表示の左上 100pt 四方が赤い、/Rotate 90 の横長ページ（842×595） */
     async function redCornerPdf() {

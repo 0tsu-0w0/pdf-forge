@@ -208,11 +208,12 @@ export function duplicatePages(state: DocumentState, ids: Iterable<string>): { s
         id: newId(),
       };
       copy.overlays = copy.overlays.map((o) => ({ ...o, id: newId("o") }));
+      if (copy.annotations) copy.annotations = copy.annotations.map((a) => ({ ...a, id: newId("a") }));
       newIds.push(copy.id);
       pages.push(copy);
     }
   }
-  return { state: { pages }, newIds };
+  return { state: { ...state, pages }, newIds };
 }
 
 /** ページサイズ変更（spec が null なら元のサイズに戻す）。追加したテキスト・画像は中身に合わせて動かす */

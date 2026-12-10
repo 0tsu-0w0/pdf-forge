@@ -6,3 +6,4 @@ export * from "./range";
 export * from "./text";
 export * from "./decorations";
 export * from "./outline";
+export * from "./annotations";

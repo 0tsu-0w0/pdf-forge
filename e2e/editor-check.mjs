@@ -196,6 +196,64 @@ try {
   await page.getByText("1ページを1ページに置き換えました", { exact: false }).waitFor();
   check((await state()).pages.length === 100, "4ページ目を別の PDF のページに置き換える（100ページのまま）");
 
+  // 注釈（5ページ目＝元の5ページ）。座標は pt で、画面の倍率を掛けて押す
+  const annots = () => page.evaluate(() => (window.__pdfForge.useEditor.getState().history.present.pages[4].annotations ?? []).map((a) => ({ type: a.type, kind: a.kind ?? a.shape, text: a.text ?? "", flattened: !!a.flattened })));
+  const f5 = page.locator(".viewer .page-frame").nth(4);
+  await f5.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await page.waitForTimeout(300);
+  const k5 = await page.evaluate(() => (window.__pdfForge.useEditor.getState().zoom * 96) / 72);
+  let b5 = await f5.boundingBox();
+  const at5 = (x, y) => [b5.x + x * k5, b5.y + y * k5];
+  const drag5 = async (tool, [x1, y1], [x2, y2]) => {
+    await page.getByTestId("annot-menu").click();
+    await page.getByTestId(`annot-tool-${tool}`).click();
+    b5 = await f5.boundingBox();
+    await page.mouse.move(...at5(x1, y1));
+    await page.mouse.down();
+    await page.mouse.move(...at5((x1 + x2) / 2, (y1 + y2) / 2), { steps: 3 });
+    await page.mouse.move(...at5(x2, y2), { steps: 3 });
+    await page.mouse.up();
+  };
+  // 「01: 吾輩は猫である…」の行（上から約 96pt、左端 50pt）をなぞってハイライト
+  await drag5("highlight", [52, 96], [250, 96]);
+  await page.waitForFunction(() => (window.__pdfForge.useEditor.getState().history.present.pages[4].annotations ?? []).length === 1, null, { timeout: 5000 }).catch(() => {});
+  let an = await annots();
+  check(an.length === 1 && an[0].kind === "highlight" && an[0].text.includes("吾輩"), `テキストをなぞってハイライト（${an[0]?.text.slice(0, 12)}）`);
+  await drag5("rect", [100, 200], [250, 300]);
+  await drag5("arrow", [300, 400], [450, 330]);
+  await page.getByTestId("annot-menu").click();
+  await page.getByTestId("annot-tool-ink").click();
+  await page.mouse.move(...at5(80, 500));
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(...at5(80 + i * 15, 500 + (i % 2) * 20));
+  await page.mouse.up();
+  await page.getByTestId("annot-menu").click();
+  await page.getByTestId("annot-tool-note").click();
+  await page.mouse.click(...at5(450, 120));
+  await page.getByTestId("note-text").fill("ここを確認");
+  await page.keyboard.press("Escape");
+  an = await annots();
+  check(an.map((a) => a.kind ?? a.type).join(",") === "highlight,rect,arrow,ink,note", `図形・矢印・手書き・コメントを描く（${an.map((a) => a.kind ?? a.type).join(",")}）`);
+  check(an[4]?.type === "note" && an[4].text === "ここを確認", "コメントの本文が入る");
+  await shot("5-annotations");
+  // 矢印を選んで Delete で消し、元に戻す
+  await page.getByTestId("tab-annotations").click();
+  check((await page.getByTestId("annot-entry").count()) === 5, "注釈の一覧に5件出る");
+  await page.getByTestId("annot-entry").filter({ hasText: "矢印" }).click();
+  await page.getByTestId("annot-selected").waitFor();
+  await page.keyboard.press("Delete");
+  check((await annots()).length === 4, "選んだ注釈を Delete で消す");
+  await page.keyboard.press("Control+z");
+  check((await annots()).length === 5, "元に戻すで注釈が戻る");
+  // 確定（フラット化）→ 取り消し
+  await page.getByTestId("annot-flatten").click();
+  await page.locator(".modal").getByRole("button", { name: "確定" }).click();
+  check((await annots()).every((a) => a.flattened), "注釈を確定（フラット化）する");
+  await shot("5-annotations-flattened");
+  await page.keyboard.press("Control+z");
+  check((await annots()).every((a) => !a.flattened), "確定を元に戻す");
+  await page.getByRole("tab", { name: "ページ" }).click();
+
   // ページ番号（「1 / 100」の書式）
   await page.getByTestId("decorate-menu").click();
   await page.getByTestId("menu-page-numbers").click();
@@ -257,6 +315,8 @@ try {
   const v4 = p4.getViewport({ scale: 1 });
   const t4 = (await p4.getTextContent()).items.map((i) => i.str).join("");
   check(Math.round(v4.width) === 612 && t4.includes("Letter 2"), `4ページ目は置き換えた Letter のページ（${t4.slice(0, 16)}）`);
+  const a5 = (await (await doc.getPage(5)).getAnnotations()).map((a) => a.subtype).sort().join(",");
+  check(a5 === "Highlight,Ink,Ink,Square,Text", `注釈が PDF の注釈として入っている（${a5}）`);
   const outline = await doc.getOutline();
   const titles = (outline ?? []).map((o) => o.title).join(",");
   check(titles === "第1章,第2章,第3章,第4章" && outline[0].items.length === 2, `しおりを引き継いで保存（${titles}）`);

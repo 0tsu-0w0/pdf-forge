@@ -42,6 +42,29 @@ export interface TextRect {
   bottom: number;
 }
 
+/** 注釈の種類（FPDF_ANNOT_*） */
+const ANNOT_SUBTYPES = { text: 1, square: 5, circle: 6, highlight: 9, underline: 10, strikeout: 12, ink: 15 } as const;
+/** FPDF_ANNOT_FLAG_PRINT */
+const ANNOT_FLAG_PRINT = 4;
+
+/** 付ける注釈。座標は回転なしのページ座標（y上向き、pt） */
+export interface AnnotSpec {
+  subtype: keyof typeof ANNOT_SUBTYPES;
+  rect: { left: number; bottom: number; right: number; top: number };
+  /** 0〜255 */
+  color: [number, number, number];
+  opacity?: number;
+  borderWidth?: number;
+  /** 見た目のコンテンツストリーム（ページ座標で描く） */
+  appearance: string;
+  /** コメントの本文 */
+  contents?: string;
+  /** マークアップの範囲（x1 y1 x2 y2 x3 y3 x4 y4：左上・右上・左下・右下） */
+  quads?: number[][];
+  /** 手書きの線 */
+  ink?: [number, number][][];
+}
+
 /** FPDF_MATCHCASE */
 const MATCH_CASE = 1;
 
@@ -127,6 +150,36 @@ export interface PageEditor {
   addImage(bytes: Uint8Array, kind: "png" | "jpeg", matrix: PdfMatrix, opacity?: number): void;
   /** 別文書のページをフォームXObjectとして描く。matrix は元ページの座標→このページの座標 */
   drawPage(src: PdfDocument, srcIndex: number, matrix: PdfMatrix): void;
+  /** 線・塗りの図形を置く（座標はページ座標） */
+  addPath(path: VectorPath): void;
+}
+
+export type PathSeg = ["M", number, number] | ["L", number, number] | ["C", number, number, number, number, number, number] | ["Z"];
+
+/** 線・塗りの図形。色は 0〜255 */
+export interface VectorPath {
+  segs: PathSeg[];
+  stroke?: { rgb: [number, number, number]; width: number };
+  fill?: [number, number, number];
+  opacity?: number;
+}
+
+const fmt = (n: number) => (Math.round(n * 1000) / 1000).toString();
+
+/** 注釈の見た目（/AP のコンテンツストリーム）。線は丸い端・丸い角 */
+export function appearanceStream(paths: VectorPath[]): string {
+  const ops: string[] = ["1 J 1 j"];
+  for (const p of paths) {
+    ops.push("q");
+    if (p.stroke) ops.push(`${p.stroke.rgb.map((c) => fmt(c / 255)).join(" ")} RG ${fmt(p.stroke.width)} w`);
+    if (p.fill) ops.push(`${p.fill.map((c) => fmt(c / 255)).join(" ")} rg`);
+    for (const seg of p.segs) {
+      const [op, ...n] = seg;
+      ops.push(`${n.map(fmt).join(" ")}${n.length ? " " : ""}${op === "M" ? "m" : op === "L" ? "l" : op === "C" ? "c" : "h"}`);
+    }
+    ops.push(p.fill && p.stroke ? "B" : p.fill ? "f" : "S", "Q");
+  }
+  return ops.join("\n");
 }
 
 export class PdfDocument {
@@ -211,6 +264,58 @@ export class PdfDocument {
       this.engine._alloc.free(ptr);
       this.m.FPDFText_ClosePage(tp);
       return text;
+    });
+  }
+
+  /**
+   * from の文字から to の文字まで（読む順）の範囲。座標は findText と同じ元ページの表示座標。
+   * どちらかの点の近くに文字がなければ空。
+   */
+  textRange(index: number, from: [number, number], to: [number, number]): { rects: TextRect[]; text: string } {
+    const info = this.pageInfo(index);
+    const toDisplay = userToDisplay(info);
+    // userToDisplay はアフィン変換なので、3点から逆変換を作る
+    const [ex, ey] = toDisplay(0, 0);
+    const [ax, ay] = toDisplay(1, 0);
+    const [cx, cy] = toDisplay(0, 1);
+    const [a, b, c, d] = [ax - ex, ay - ey, cx - ex, cy - ey];
+    const det = a * d - b * c;
+    const toUser = (x: number, y: number): [number, number] => [(d * (x - ex) - c * (y - ey)) / det, (-b * (x - ex) + a * (y - ey)) / det];
+    return this.withPage(index, (page) => {
+      const tp = this.m.FPDFText_LoadPage(page);
+      const buf = this.engine._alloc.malloc(32);
+      try {
+        const charAt = ([x, y]: [number, number]) => {
+          const [ux, uy] = toUser(x, y);
+          for (const tol of [4, 12, 24]) {
+            const i = this.m.FPDFText_GetCharIndexAtPos(tp, ux, uy, tol, tol);
+            if (i >= 0) return i;
+          }
+          return -1;
+        };
+        let i = charAt(from);
+        let j = charAt(to);
+        if (i < 0 || j < 0) return { rects: [], text: "" };
+        if (i > j) [i, j] = [j, i];
+        const count = j - i + 1;
+        const n = this.m.FPDFText_CountRects(tp, i, count);
+        const rects: TextRect[] = [];
+        for (let k = 0; k < n; k++) {
+          if (!this.m.FPDFText_GetRect(tp, k, buf, buf + 8, buf + 16, buf + 24)) continue;
+          const [l, t, r, bt] = new Float64Array(this.engine._alloc.heapF64().buffer, buf, 4);
+          const [x0, y0] = toDisplay(l, t);
+          const [x1, y1] = toDisplay(r, bt);
+          rects.push({ left: Math.min(x0, x1), top: Math.min(y0, y1), right: Math.max(x0, x1), bottom: Math.max(y0, y1) });
+        }
+        const tptr = this.engine._alloc.copyIn(new Uint8Array((count + 1) * 2));
+        this.m.FPDFText_GetText(tp, i, count, tptr);
+        const text = this.m.pdfium.UTF16ToString(tptr);
+        this.engine._alloc.free(tptr);
+        return { rects, text };
+      } finally {
+        this.engine._alloc.free(buf);
+        this.m.FPDFText_ClosePage(tp);
+      }
     });
   }
 
@@ -347,6 +452,72 @@ export class PdfDocument {
     });
   }
 
+  /**
+   * 注釈を付ける。座標はすべて回転なしのページ座標（y上向き）。
+   * 見た目（appearance、/AP の N）は呼び出し側で作る。不透明度は /CA になり、
+   * PDFium が見た目に ExtGState を足すので、焼き込んでも透け方が残る。
+   */
+  addAnnotations(index: number, annots: AnnotSpec[]): void {
+    if (!annots.length) return;
+    const a = this.engine._alloc;
+    this.withPage(index, (page) => {
+      for (const s of annots) {
+        const annot = this.m.FPDFPage_CreateAnnot(page, ANNOT_SUBTYPES[s.subtype]);
+        if (!annot) throw new Error("注釈を作れませんでした");
+        try {
+          const rect = a.malloc(16);
+          new Float32Array(a.heapF32().buffer, rect, 4).set([s.rect.left, s.rect.top, s.rect.right, s.rect.bottom]);
+          this.m.FPDFAnnot_SetRect(annot, rect);
+          a.free(rect);
+          const [r, g, b] = s.color;
+          this.m.FPDFAnnot_SetColor(annot, 0, r, g, b, alpha(s.opacity ?? 1));
+          if (s.borderWidth !== undefined) this.m.FPDFAnnot_SetBorder(annot, 0, 0, s.borderWidth);
+          for (const q of s.quads ?? []) {
+            const p = a.malloc(32);
+            new Float32Array(a.heapF32().buffer, p, 8).set(q);
+            this.m.FPDFAnnot_AppendAttachmentPoints(annot, p);
+            a.free(p);
+          }
+          for (const stroke of s.ink ?? []) {
+            if (!stroke.length) continue;
+            const p = a.malloc(stroke.length * 8);
+            new Float32Array(a.heapF32().buffer, p, stroke.length * 2).set(stroke.flat());
+            this.m.FPDFAnnot_AddInkStroke(annot, p, stroke.length);
+            a.free(p);
+          }
+          if (s.contents !== undefined) {
+            const w = a.utf16(s.contents);
+            this.m.FPDFAnnot_SetStringValue(annot, "Contents", w);
+            a.free(w);
+          }
+          this.m.FPDFAnnot_SetFlags(annot, ANNOT_FLAG_PRINT);
+          // 不透明度が 1 未満なら、PDFium が見た目のリソースに /GS（/CA と同じ値）を足すので、それを使う
+          const ap = a.utf16((s.opacity ?? 1) < 1 ? `/GS gs\n${s.appearance}` : s.appearance);
+          const ok = this.m.FPDFAnnot_SetAP(annot, 0, ap);
+          a.free(ap);
+          if (!ok) throw new Error("注釈の見た目を設定できませんでした");
+        } finally {
+          this.m.FPDFPage_CloseAnnot(annot);
+        }
+      }
+    });
+  }
+
+  /** ページの注釈の種類（テスト・確認用） */
+  annotationSubtypes(index: number): string[] {
+    return this.withPage(index, (page) => {
+      const n = this.m.FPDFPage_GetAnnotCount(page);
+      const names = Object.fromEntries(Object.entries(ANNOT_SUBTYPES).map(([k, v]) => [v, k]));
+      const out: string[] = [];
+      for (let i = 0; i < n; i++) {
+        const annot = this.m.FPDFPage_GetAnnot(page, i);
+        out.push(names[this.m.FPDFAnnot_GetSubtype(annot)] ?? `other:${this.m.FPDFAnnot_GetSubtype(annot)}`);
+        this.m.FPDFPage_CloseAnnot(annot);
+      }
+      return out;
+    });
+  }
+
   /** ページに書き込む。fn の中で PageEditor を使う */
   editPage(index: number, fn: (editor: PageEditor) => void): void {
     this.withPage(index, (page) => {
@@ -386,6 +557,27 @@ export class PdfDocument {
           const form = this.m.FPDF_NewFormObjectFromXObject(xobj);
           this.m.FPDFPageObj_Transform(form, ...matrix);
           this.m.FPDFPage_InsertObject(page, form);
+        },
+        addPath: (p) => {
+          const first = p.segs[0];
+          if (!first || first[0] !== "M") return;
+          const obj = this.m.FPDFPageObj_CreateNewPath(first[1], first[2]);
+          for (const seg of p.segs.slice(1)) {
+            if (seg[0] === "M") this.m.FPDFPath_MoveTo(obj, seg[1], seg[2]);
+            else if (seg[0] === "L") this.m.FPDFPath_LineTo(obj, seg[1], seg[2]);
+            else if (seg[0] === "C") this.m.FPDFPath_BezierTo(obj, seg[1], seg[2], seg[3], seg[4], seg[5], seg[6]);
+            else this.m.FPDFPath_Close(obj);
+          }
+          const a = alpha(p.opacity ?? 1);
+          if (p.stroke) {
+            this.m.FPDFPageObj_SetStrokeColor(obj, ...p.stroke.rgb, a);
+            this.m.FPDFPageObj_SetStrokeWidth(obj, p.stroke.width);
+            this.m.FPDFPageObj_SetLineCap(obj, 1);
+            this.m.FPDFPageObj_SetLineJoin(obj, 1);
+          }
+          if (p.fill) this.m.FPDFPageObj_SetFillColor(obj, ...p.fill, a);
+          this.m.FPDFPath_SetDrawMode(obj, p.fill ? 2 : 0, !!p.stroke);
+          this.m.FPDFPage_InsertObject(page, obj);
         },
       };
       fn(editor);

@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  addAnnotation,
+  annotationBounds,
+  contentToDisplayMatrix,
+  documentAnnotations,
+  flattenAnnotations,
+  markupAnnotation,
+  removeAnnotation,
+  translateAnnotation,
+  type Annotation,
   documentOutline,
   outlineSplitStarts,
   replacePages,
@@ -390,5 +399,51 @@ describe("ページ全体への付加", () => {
     });
     expect(referencedResources(s).images.has("img1")).toBe(true);
     expect(decorationItems(s, 0, ctx)[0]).toMatchObject({ kind: "image", x: 60, y: 35 });
+  });
+});
+
+describe("注釈", () => {
+  const rect: Annotation = { id: "r", type: "shape", shape: "rect", color: "#ff0000", from: [200, 300], to: [100, 100], width: 4 };
+
+  it("範囲は線の太さを含み、移動できる", () => {
+    expect(annotationBounds(rect)).toEqual({ left: 98, top: 98, right: 202, bottom: 302 });
+    const moved = translateAnnotation(rect, 10, -5);
+    expect(annotationBounds(moved)).toEqual({ left: 108, top: 93, right: 212, bottom: 297 });
+    const m = markupAnnotation("highlight", [{ left: 0, top: 0, right: 50, bottom: 10 }], "abc");
+    expect(annotationBounds(m)).toEqual({ left: 0, top: 0, right: 50, bottom: 10 });
+    expect(m.color).toBe("#ffd400");
+  });
+
+  it("回転・切り抜き・サイズ変更をしても、元ページの座標から表示の座標へ同じ変換で移る", () => {
+    let s: DocumentState = { pages: [blankPage(PAPER_SIZES.A4)] };
+    const id = s.pages[0].id;
+    s = cropPages(s, [id], { top: 10, right: 20, bottom: 30, left: 40 });
+    s = rotatePages(s, [id], 90);
+    s = resizePages(s, [id], { width: 500, height: 500, mode: "fit", margins: { top: 5, right: 5, bottom: 5, left: 5 } });
+    const p = s.pages[0];
+    const m = contentToDisplayMatrix(p);
+    for (const [u, v] of [[0, 0], [100, 200], [300, 50]] as const) {
+      const [x, y] = apply(m, u, v);
+      const [ex, ey] = contentToDisplay(p, u, v);
+      expect(x).toBeCloseTo(ex, 6);
+      expect(y).toBeCloseTo(ey, 6);
+    }
+  });
+
+  it("追加・削除・確定・一覧・複製", () => {
+    let s: DocumentState = { pages: [blankPage(PAPER_SIZES.A4), blankPage(PAPER_SIZES.A4)] };
+    const [a, b] = s.pages.map((p) => p.id);
+    s = addAnnotation(s, b, rect);
+    s = addAnnotation(s, a, { id: "n", type: "note", color: "#ffd400", at: [10, 500], text: "下" });
+    s = addAnnotation(s, a, { id: "n2", type: "note", color: "#ffd400", at: [10, 20], text: "上" });
+    expect(documentAnnotations(s).map((e) => [e.pageIndex, e.annotation.id])).toEqual([[0, "n2"], [0, "n"], [1, "r"]]);
+    const flat = flattenAnnotations(s);
+    expect(documentAnnotations(flat).every((e) => e.annotation.flattened)).toBe(true);
+    expect(s.pages[0].annotations?.[0].flattened).toBeUndefined();
+    s = removeAnnotation(s, a, "n");
+    expect(s.pages[0].annotations?.map((x) => x.id)).toEqual(["n2"]);
+    const dup = duplicatePages({ ...s, metadata: { title: "t" } }, [b]);
+    expect(dup.state.metadata?.title).toBe("t");
+    expect(dup.state.pages[2].annotations?.[0].id).not.toBe("r");
   });
 });

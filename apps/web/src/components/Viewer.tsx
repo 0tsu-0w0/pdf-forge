@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef } from "react";
 import { addTextAt, clearSelection, selectPage } from "../state/actions";
 import { useDoc, useEditor } from "../state/store";
 import { EditableOverlays } from "./Overlays";
+import { AnnotationLayer } from "./AnnotationLayer";
+import { isAnnotTool } from "../state/store";
 import { PageFrame } from "./PageFrame";
 
 /** 100% のときの pt あたりの CSS ピクセル（96dpi） */
@@ -74,7 +76,7 @@ export function Viewer() {
         addTextAt(pageId, (e.clientX - rect.left) / k, (e.clientY - rect.top) / k);
         return;
       }
-      useEditor.setState({ selectedOverlay: null, editingOverlay: null });
+      useEditor.setState({ selectedOverlay: null, editingOverlay: null, selectedAnnotation: null, editingNote: null });
       selectPage(pageId, e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "single");
     },
     [k],
@@ -83,7 +85,7 @@ export function Viewer() {
   return (
     <div
       ref={scroller}
-      className={`viewer ${tool === "text" ? "is-text-tool" : ""}`}
+      className={`viewer ${tool === "text" ? "is-text-tool" : ""} ${isAnnotTool(tool) ? "is-annot-tool" : ""}`}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) clearSelection();
       }}
@@ -96,7 +98,12 @@ export function Viewer() {
             pxPerPt={k}
             dataPageId={p.id}
             onPointerDown={onPagePointerDown(p.id)}
-            renderOverlays={(page, kk) => <EditableOverlays page={page} pxPerPt={kk} />}
+            renderOverlays={(page, kk) => (
+              <>
+                <EditableOverlays page={page} pxPerPt={kk} />
+                <AnnotationLayer page={page} pxPerPt={kk} />
+              </>
+            )}
             className="viewer-frame"
             showSearch
           />

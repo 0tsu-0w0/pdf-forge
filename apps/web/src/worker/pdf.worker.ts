@@ -169,6 +169,17 @@ const api = {
     });
   },
 
+  /** from の文字から to の文字までの範囲（元ページの表示座標）。文字がなければ空 */
+  async textRange(sourceId: string, index: number, from: [number, number], to: [number, number]): Promise<{ rects: TextRect[]; text: string }> {
+    const src = sources.get(sourceId);
+    if (!src) return { rects: [], text: "" };
+    try {
+      return src.doc.textRange(index, from, to);
+    } catch {
+      return { rects: [], text: "" };
+    }
+  },
+
   /** 元ファイルのページを描く（元の向き）。scale は pt あたりの画素数 */
   async render(sourceId: string, index: number, scale: number): Promise<ImageBitmap> {
     const src = sources.get(sourceId);
