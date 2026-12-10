@@ -27,6 +27,31 @@ export type AnnotTool = "highlight" | "underline" | "strikeout" | "rect" | "elli
 export type Tool = "select" | "text" | AnnotTool;
 export const isAnnotTool = (t: Tool): t is AnnotTool => t !== "select" && t !== "text";
 
+/** 本文の並べ方：連続・単ページ・見開き・見開き（表紙は1ページ） */
+export type ViewMode = "continuous" | "single" | "spread" | "spread-cover";
+
+const VIEW_KEY = "pdf-forge.view";
+function loadView(): { viewMode: ViewMode; dark: boolean } {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "{}");
+    const modes: ViewMode[] = ["continuous", "single", "spread", "spread-cover"];
+    return { viewMode: modes.includes(v.viewMode) ? v.viewMode : "continuous", dark: v.dark === true };
+  } catch {
+    return { viewMode: "continuous", dark: false };
+  }
+}
+
+/** 表示モードを変えて覚える */
+export function setViewOptions(patch: Partial<{ viewMode: ViewMode; dark: boolean }>) {
+  useEditor.setState(patch);
+  const { viewMode, dark } = useEditor.getState();
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ viewMode, dark }));
+  } catch {
+    // 覚えられなくても表示は変わる
+  }
+}
+
 export interface AnnotationRef {
   pageId: string;
   id: string;
@@ -44,6 +69,8 @@ export type Dialog =
   | { kind: "crop" }
   | { kind: "signature" }
   | { kind: "compress" }
+  | { kind: "background" }
+  | { kind: "blankPages" }
   | { kind: "password"; fileName: string; retry: boolean; resolve: (pw: string | null) => void }
   | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void }
   | ({ kind: "files"; resolve: (r: FilesResult | null) => void } & FilesRequest);
@@ -133,6 +160,9 @@ export interface EditorState {
   tool: Tool;
   /** 表示倍率（1 = 100%） */
   zoom: number;
+  viewMode: ViewMode;
+  /** ダークモード（画面とページの色を反転して表示する。保存する PDF は変わらない） */
+  dark: boolean;
 
   fileName: string;
   saveTarget: SaveTarget | null;
@@ -162,6 +192,7 @@ export const useEditor = create<EditorState>(() => ({
   sidebarTab: "pages",
   tool: "select",
   zoom: 1,
+  ...loadView(),
   fileName: "",
   saveTarget: null,
   savedState: EMPTY_DOCUMENT,

@@ -155,9 +155,11 @@ try {
   check((await state()).pages[0].overlays.length === 1, "やり直し（テキストが戻る）");
 
   // ページ整理（グリッド表示）
+  await page.getByTestId("view-menu").click();
   await page.getByTestId("toggle-view").click();
   await page.locator(".page-list-grid").waitFor();
   await shot("5-grid");
+  await page.getByTestId("view-menu").click();
   await page.getByTestId("toggle-view").click();
 
   // 検索（「吾輩」は日本語の各ページに1つ。3ページ消したので 97件）
@@ -478,6 +480,81 @@ try {
   await pageCount(1);
   await page.locator(".form-layer [data-field]").first().waitFor();
   check((await page.locator(".form-layer [data-field]").count()) === 7, "最近使ったファイルから開き直す（入力欄も出る）");
+
+  // 白紙ページの検出と削除（blank-6.pdf：2・4・6ページ目が白紙）
+  const [chooserB] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("open").click()]);
+  await chooserB.setFiles([join(fixtures, "blank-6.pdf")]);
+  await pageCount(6);
+  await page.getByTestId("find-blank").click();
+  await page.getByTestId("blank-run").click();
+  await page.getByTestId("blank-list").waitFor();
+  const blanks = (await page.locator(".blank-list li span").allTextContents()).map((t) => t.trim());
+  await shot("10a-blank-pages");
+  check(blanks.join(",") === "2ページ,4ページ,6ページ", `白紙のページを見つける（端の影・汚れは無視）（${blanks.join(",")}）`);
+  await page.getByTestId("blank-delete").click();
+  await pageCount(3);
+  check(true, "見つけた白紙のページをまとめて削除する（3ページ）");
+
+  // しおりの編集：2つ足して、名前を付け、2つ目を1つ目の下に入れる
+  await page.getByTestId("tab-outline").click();
+  await page.getByTestId("outline-add").click();
+  await page.getByTestId("outline-rename-input").fill("はじめに");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => {
+    const s = window.__pdfForge.useEditor.getState();
+    window.__pdfForge.useEditor.setState({ activePageId: s.history.present.pages[2].id });
+  });
+  await page.getByTestId("outline-add").click();
+  await page.getByTestId("outline-rename-input").fill("まとめ");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("outline-indent").click();
+  await shot("10b-outline-edit");
+  const ol = await page.evaluate(() => {
+    const s = window.__pdfForge.useEditor.getState();
+    const idx = new Map(s.history.present.pages.map((p, i) => [p.id, i]));
+    const walk = (l) => l.map((n) => [n.title, idx.get(n.pageId), walk(n.children)]);
+    return JSON.stringify(walk(s.history.present.outline ?? []));
+  });
+  check(ol === JSON.stringify([["はじめに", 0, [["まとめ", 2, []]]]]), `しおりを追加・名前変更・階層を下げる（${ol}）`);
+
+  // 背景（色）
+  await page.getByTestId("decorate-menu").click();
+  await page.getByTestId("menu-background").click();
+  await page.getByTestId("bg-color").fill("#e3f2fd");
+  await page.getByTestId("deco-ok").click();
+  await page.getByTestId("background-layer").first().waitFor();
+  check(true, "背景の色を付け、画面でページの下に見える");
+
+  // 表示モード：見開き・単ページ・ダークモード
+  await page.getByTestId("view-menu").click();
+  await page.getByTestId("view-spread").click();
+  const rowSizes = await page.locator(".viewer-row").evaluateAll((rows) => rows.map((r) => r.querySelectorAll(".viewer-page").length).join(","));
+  check(rowSizes === "2,1", `見開きで2ページずつ並ぶ（${rowSizes}）`);
+  await page.getByTestId("view-menu").click();
+  await page.getByTestId("view-single").click();
+  while (await page.getByTestId("page-prev").isEnabled()) await page.getByTestId("page-prev").click();
+  await page.getByTestId("page-next").click();
+  const single = await page.locator(".viewer .viewer-page-number").allTextContents();
+  check(single.length === 1 && single[0].trim() === "2 / 3", `単ページで1ページずつ送る（${single.join(",")}）`);
+  await page.getByTestId("view-menu").click();
+  await page.getByTestId("view-dark").click();
+  await shot("10c-dark-single");
+  check(await page.evaluate(() => document.documentElement.classList.contains("theme-dark")), "ダークモードにする");
+  await page.getByTestId("view-menu").click();
+  await page.getByTestId("view-dark").click();
+  await page.getByTestId("view-menu").click();
+  await page.getByTestId("view-continuous").click();
+
+  // 保存した PDF：3ページ・編集したしおり
+  const [bDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("save").click()]);
+  const bDoc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(await bDl.path())) }).promise;
+  const bOutline = await bDoc.getOutline();
+  check(bDoc.numPages === 3 && bOutline?.[0]?.title === "はじめに" && bOutline[0].items[0]?.title === "まとめ", `保存した PDF に編集したしおりが入る（${bOutline?.map((o) => o.title).join(",")}）`);
+  const bOps = await (await bDoc.getPage(1)).getOperatorList();
+  const firstFill = bOps.fnArray.findIndex((f) => f === pdfjs.OPS.fill || f === pdfjs.OPS.eoFill || f === pdfjs.OPS.constructPath);
+  const firstText = bOps.fnArray.findIndex((f) => f === pdfjs.OPS.showText);
+  check(firstFill >= 0 && firstFill < firstText, "背景はページの文字より先（下）に描かれる");
+  await bDoc.cleanup();
 
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {

@@ -15,6 +15,10 @@ import {
   resizePages,
   rotatePages,
   setDecoration,
+  addOutlineNode,
+  editableOutline,
+  moveOutlineNode,
+  updateOutlineNode,
   type DocumentState,
   type PageRef,
   type SourceInfo,
@@ -207,6 +211,64 @@ describe("exportDocument", () => {
       const none = engine.open(await exportDocument(engine, s, new Map([["b", { bytes: src }]]), new Map(), { outline: false }));
       expect(none.outline()).toEqual([]);
       none.close();
+    });
+
+    it("編集したしおり：元ファイルに直接書き込む保存でも、取り込み直す保存でも置き換わる", async () => {
+      const doc = engine.open(makePdf("E", [A4, A4, A4]));
+      doc.addOutline([{ title: "旧", page: 0, children: [] }]);
+      const src = doc.save();
+      doc.close();
+      const info = sourceInfo("e", src);
+      let s: DocumentState = { pages: pagesFromSource(info) };
+      let nodes = editableOutline(s, { e: [{ title: "旧", page: 0, children: [] }] });
+      expect(nodes.map((n) => [n.title, n.pageId])).toEqual([["旧", s.pages[0].id]]);
+      nodes = updateOutlineNode(nodes, nodes[0].id, { title: "表紙" });
+      nodes = addOutlineNode(nodes, { id: "b2", title: "本文", pageId: s.pages[1].id, children: [] }, nodes[0].id);
+      nodes = addOutlineNode(nodes, { id: "b3", title: "まとめ", pageId: s.pages[2].id, children: [] }, "b2");
+      nodes = moveOutlineNode(nodes, "b3", "indent");
+      s = { ...s, outline: nodes };
+      const expected = [
+        { title: "表紙", page: 0, children: [] },
+        { title: "本文", page: 1, children: [{ title: "まとめ", page: 2, children: [] }] },
+      ];
+      const inPlace = engine.open(await exportDocument(engine, s, new Map([["e", { bytes: src }]]), new Map()));
+      expect(inPlace.outline()).toEqual(expected);
+      inPlace.close();
+      // ページを並べ替えると、しおりはページに付いていく
+      const moved = movePages(s, [s.pages[2].id], s.pages[0].id);
+      const re = engine.open(await exportDocument(engine, moved, new Map([["e", { bytes: src }]]), new Map()));
+      expect(re.outline()).toEqual([
+        { title: "表紙", page: 1, children: [] },
+        { title: "本文", page: 2, children: [{ title: "まとめ", page: 0, children: [] }] },
+      ]);
+      re.close();
+    });
+
+    it("背景：色・画像をページの内容の下に敷く", async () => {
+      const src = makePdf("G", [{ width: 300, height: 200 }, { width: 300, height: 200 }]);
+      let s: DocumentState = { pages: pagesFromSource(sourceInfo("g", src)) };
+      s = setDecoration(s, "background", { content: { kind: "color", color: "#00ff00" }, opacity: 1, range: "1" });
+      const out = engine.open(await exportDocument(engine, s, new Map([["g", { bytes: src }]]), new Map()));
+      expect(pixelAt(out, 0, 250, 150)).toEqual([0, 255, 0]);
+      // 文字は背景の上に見えている
+      const { width, rgba } = out.render(0, 1);
+      let dark = 0;
+      for (let y = 40; y < 70; y++) for (let x = 40; x < 120; x++) if (rgba[(y * width + x) * 4 + 1] < 100) dark++;
+      expect(dark).toBeGreaterThan(20);
+      expect(out.extractText(0)).toContain("G-1");
+      // 範囲外のページには敷かない
+      expect(pixelAt(out, 1, 250, 150)).toEqual([255, 255, 255]);
+      out.close();
+
+      // 画像（全体を覆う）・サイズ変更したページ
+      let t: DocumentState = { pages: pagesFromSource(sourceInfo("g", src)) };
+      t = resizePages(t, [t.pages[1].id], { ...A4, mode: "fit", margins: { top: 0, right: 0, bottom: 0, left: 0 } });
+      t = setDecoration(t, "background", { content: { kind: "image", imageId: "red", width: 4, height: 4, fit: "cover" }, opacity: 1, range: "" });
+      const out2 = engine.open(await exportDocument(engine, t, new Map([["g", { bytes: src }]]), new Map([["red", red]])));
+      expect(pixelAt(out2, 0, 290, 190)).toEqual([255, 0, 0]);
+      expect(pixelAt(out2, 1, 5, 5)).toEqual([255, 0, 0]);
+      expect(out2.extractText(1)).toContain("G-2");
+      out2.close();
     });
   });
 

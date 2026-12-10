@@ -18,7 +18,7 @@ export function Sidebar() {
   const tab = useEditor((s) => s.sidebarTab);
   const setTab = (t: "pages" | "outline" | "annotations") => useEditor.setState({ sidebarTab: t });
   const annotationCount = doc.pages.reduce((n, p) => n + (p.annotations?.length ?? 0), 0);
-  const showOutline = tab === "outline" && outline.length > 0;
+  const showOutline = tab === "outline";
   const showAnnotations = tab === "annotations";
 
   const apply = () => {
@@ -35,16 +35,14 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar" aria-label="ページ一覧">
-      {(outline.length > 0 || annotationCount > 0 || showAnnotations) && (
+      {doc.pages.length > 0 && (
         <div className="sidebar-tabs" role="tablist">
           <button role="tab" aria-selected={!showOutline && !showAnnotations} onClick={() => setTab("pages")}>
             ページ
           </button>
-          {outline.length > 0 && (
-            <button role="tab" aria-selected={showOutline} onClick={() => setTab("outline")} data-testid="tab-outline">
-              しおり
-            </button>
-          )}
+          <button role="tab" aria-selected={showOutline} onClick={() => setTab("outline")} data-testid="tab-outline">
+            しおり{outline.length > 0 && <span className="tab-count">{outline.length}</span>}
+          </button>
           <button role="tab" aria-selected={showAnnotations} onClick={() => setTab("annotations")} data-testid="tab-annotations">
             注釈{annotationCount > 0 && <span className="tab-count">{annotationCount}</span>}
           </button>
@@ -52,7 +50,7 @@ export function Sidebar() {
       )}
       {showOutline ? (
         <div className="sidebar-list">
-          <OutlinePanel items={outline} />
+          <OutlinePanel />
         </div>
       ) : showAnnotations ? (
         <div className="sidebar-list">
@@ -79,6 +77,9 @@ export function Sidebar() {
               <button type="submit">選択</button>
             </form>
             {error && <p className="error-text small">{error}</p>}
+            <button className="link find-blank" onClick={() => useEditor.setState({ dialog: { kind: "blankPages" } })} data-testid="find-blank">
+              白紙のページを探す…
+            </button>
           </div>
           <div className="sidebar-list">
             <PageList variant="sidebar" />

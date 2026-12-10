@@ -113,7 +113,25 @@ def form_document(path: str) -> None:
     c.save()
 
 
+def blank_scan_document(path: str) -> None:
+    """白紙を含むスキャン風の PDF（6ページ）。2・4・6ページ目が白紙（4ページ目は端の影と小さな汚れつき）。"""
+    c = canvas.Canvas(path, pagesize=A4)
+    w, h = A4
+    for i in range(1, 7):
+        if i in (1, 3, 5):
+            c.setFont("NotoSansJP", 14)
+            for k in range(20):
+                c.drawString(60, h - 80 - k * 24, f"本文 {i}ページ目 の {k + 1} 行目　スキャンした文書の例です。")
+        elif i == 4:
+            c.setFillGray(0.3)
+            c.rect(0, 0, 8, h, stroke=0, fill=1)
+            c.circle(w / 2, h / 2, 1.2, stroke=0, fill=1)
+        c.showPage()
+    c.save()
+
+
 if __name__ == "__main__":
+    blank_scan_document(os.path.join(HERE, "blank-6.pdf"))
     form_document(os.path.join(HERE, "form-1.pdf"))
     jp_document(os.path.join(HERE, "jp-100.pdf"), 100)
     simple_document(os.path.join(HERE, "letter-3.pdf"), letter, "Letter", 3)

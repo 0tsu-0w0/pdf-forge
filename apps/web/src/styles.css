@@ -1399,3 +1399,118 @@ button.link {
   font-size: 12px;
   text-decoration: underline;
 }
+
+/* ---- 表示モード ---- */
+.viewer-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.viewer-single {
+  justify-content: flex-start;
+}
+.viewer-nav {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+/* ---- ダークモード：画面の色を暗くし、ページは色を反転して表示する（保存する PDF は変わらない） ---- */
+:root.theme-dark {
+  --bg: #16181c;
+  --panel: #23262c;
+  --panel-2: #2b2f36;
+  --border: #3a3f47;
+  --text: #e6e8eb;
+  --muted: #a1a8b3;
+  --accent-weak: #3a2422;
+  --select-weak: rgba(96, 140, 255, 0.22);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+}
+:root.theme-dark input,
+:root.theme-dark select,
+:root.theme-dark textarea {
+  background: var(--panel-2);
+  color: var(--text);
+}
+:root.theme-dark .viewer .page-frame {
+  filter: invert(0.9) hue-rotate(180deg);
+}
+
+/* ---- しおりの編集 ---- */
+.outline-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.outline-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  z-index: 1;
+}
+.outline-tools button {
+  white-space: nowrap;
+  padding: 2px 6px;
+  font-size: 12px;
+  min-width: 24px;
+}
+.outline-row.is-selected {
+  outline: 2px solid var(--select);
+  outline-offset: -2px;
+}
+.outline-rename {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  padding: 2px 4px;
+}
+
+/* ---- 背景の色 ---- */
+.bg-colors {
+  align-items: center;
+  margin-top: 6px;
+}
+.swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.swatch.is-on {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
+}
+
+/* ---- 白紙ページの検出 ---- */
+.find-blank {
+  margin-top: 6px;
+}
+.blank-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-height: 320px;
+  overflow: auto;
+}
+.blank-list label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.outline-tools-break {
+  flex-basis: 100%;
+  height: 0;
+}

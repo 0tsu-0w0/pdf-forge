@@ -7,7 +7,7 @@
  * 単位はすべて pt（1/72 インチ）。座標は「表示されている向きのページ」の左上を原点、下向きを +y とする。
  */
 import type { Decorations } from "./decorations";
-import type { OutlineItem } from "./outline";
+import type { OutlineItem, OutlineNode } from "./outline";
 
 /** 時計回りの回転角 */
 export type Rotation = 0 | 90 | 180 | 270;
@@ -186,6 +186,8 @@ export interface DocumentState {
   security?: SecuritySpec | null;
   /** フォームに入力した値 */
   formValues?: FormValues;
+  /** 編集したしおり（なければ元ファイルのしおりを引き継ぐ） */
+  outline?: OutlineNode[];
 }
 
 export interface DocumentMetadata {

@@ -12,7 +12,8 @@ import {
 } from "@pdf-forge/core";
 import { insertBlank, neighborSize, resizeEachOriented, resizeTargets } from "../state/actions";
 import { getDoc, useEditor } from "../state/store";
-import { AlignGrid, HeaderFooterDialog, PageNumberDialog, WatermarkDialog } from "./DecorationDialogs";
+import { AlignGrid, BackgroundDialog, HeaderFooterDialog, PageNumberDialog, WatermarkDialog } from "./DecorationDialogs";
+import { BlankPagesDialog } from "./BlankPagesDialog";
 import { SignatureDialog } from "./SignatureDialog";
 import { CropDialog } from "./CropDialog";
 import { DocPropsDialog } from "./DocPropsDialog";
@@ -66,6 +67,10 @@ export function Dialogs() {
       return <HeaderFooterDialog />;
     case "watermark":
       return <WatermarkDialog />;
+    case "background":
+      return <BackgroundDialog />;
+    case "blankPages":
+      return <BlankPagesDialog />;
     case "exportImages":
       return <ExportImagesDialog />;
     case "compress":
