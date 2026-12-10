@@ -95,6 +95,68 @@ export interface ImageOverlay {
 
 export type Overlay = TextOverlay | ImageOverlay;
 
+/**
+ * 注釈。座標は元ページの座標（content.size の向き、切り抜き前、左上原点・下向き +y、pt）で持つ。
+ * そのためページを回す・切り抜く・サイズ変更しても、中身（文字など）と一緒に動く。
+ */
+export type Annotation = ShapeAnnotation | InkAnnotation | MarkupAnnotation | NoteAnnotation;
+
+export type Point = [number, number];
+
+export interface AnnotRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+interface AnnotationBase {
+  id: string;
+  /** #rrggbb */
+  color: string;
+  /** 確定（フラット化）済み。画面では動かせず、保存時にページの中身として描く */
+  flattened?: boolean;
+}
+
+export type ShapeKind = "rect" | "ellipse" | "line" | "arrow";
+
+/** 図形。矩形・楕円は from と to を対角とする枠、直線・矢印は from → to */
+export interface ShapeAnnotation extends AnnotationBase {
+  type: "shape";
+  shape: ShapeKind;
+  from: Point;
+  to: Point;
+  /** 線の太さ（pt） */
+  width: number;
+}
+
+/** 手書き（フリーハンド） */
+export interface InkAnnotation extends AnnotationBase {
+  type: "ink";
+  strokes: Point[][];
+  width: number;
+}
+
+export type MarkupKind = "highlight" | "underline" | "strikeout";
+
+/** テキストのハイライト・下線・取り消し線。rects は行ごとの文字の範囲 */
+export interface MarkupAnnotation extends AnnotationBase {
+  type: "markup";
+  kind: MarkupKind;
+  rects: AnnotRect[];
+  /** 対象の文字（一覧での表示用） */
+  text?: string;
+}
+
+/** コメント（付箋）。at はアイコンの左上 */
+export interface NoteAnnotation extends AnnotationBase {
+  type: "note";
+  at: Point;
+  text: string;
+  /** 作った日時（ISO 8601） */
+  created?: string;
+}
+
 export interface PageRef {
   /** 文書内で一意。複製すると新しい id になる */
   id: string;
@@ -110,6 +172,8 @@ export interface PageRef {
   resize: ResizeSpec | null;
   /** 追加したテキスト・画像 */
   overlays: Overlay[];
+  /** 注釈（元ページの座標で持つ） */
+  annotations?: Annotation[];
 }
 
 export interface DocumentState {

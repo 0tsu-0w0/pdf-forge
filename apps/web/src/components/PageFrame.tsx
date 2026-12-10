@@ -11,6 +11,7 @@ import { imageUrl } from "../lib/image-urls";
 import { decorationItems, TEXT_FONT_FAMILY, TEXT_LINE_HEIGHT } from "@pdf-forge/core";
 import { decorationContext, useEditor } from "../state/store";
 import { pageHits, useSearch } from "../state/search";
+import { StaticAnnotations } from "./AnnotationLayer";
 
 function useNearViewport<T extends Element>(rootMargin = "600px") {
   const ref = useRef<T>(null);
@@ -114,7 +115,15 @@ export const PageFrame = memo(function PageFrame({ page, pxPerPt: k, className, 
           </div>
         </div>
       )}
-      {near && (renderOverlays ? renderOverlays(page, k) : <StaticOverlays page={page} pxPerPt={k} />)}
+      {near &&
+        (renderOverlays ? (
+          renderOverlays(page, k)
+        ) : (
+          <>
+            <StaticOverlays page={page} pxPerPt={k} />
+            <StaticAnnotations page={page} pxPerPt={k} />
+          </>
+        ))}
       {near && <DecorationLayer pageId={page.id} />}
       {near && showSearch && <SearchLayer page={page} pxPerPt={k} />}
     </div>

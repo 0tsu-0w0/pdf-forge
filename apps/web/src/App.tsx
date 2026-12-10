@@ -23,6 +23,7 @@ import {
   shiftSelected,
 } from "./state/actions";
 import { openSearch, stepHit, useSearch } from "./state/search";
+import { deleteAnnotation } from "./state/annotations";
 import { getDoc, redo, undo, useDoc, useEditor, useIsDirty } from "./state/store";
 
 function isTyping(e: KeyboardEvent) {
@@ -92,6 +93,7 @@ function useShortcuts(setView: (v: "pages" | "grid") => void) {
       } else if ((e.key === "Delete" || e.key === "Backspace") && hasDoc) {
         e.preventDefault();
         if (s.selectedOverlay) deleteOverlay(s.selectedOverlay.pageId, s.selectedOverlay.overlayId);
+        else if (s.selectedAnnotation) deleteAnnotation(s.selectedAnnotation.pageId, s.selectedAnnotation.id);
         else deleteSelected();
       } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowLeft") && hasDoc) {
         e.preventDefault();
@@ -106,7 +108,7 @@ function useShortcuts(setView: (v: "pages" | "grid") => void) {
         e.preventDefault();
         moveActive(1, e.shiftKey);
       } else if (e.key === "Escape") {
-        useEditor.setState({ tool: "select" });
+        useEditor.setState({ tool: "select", selectedAnnotation: null, editingNote: null });
         clearSelection();
       } else if (key === "t" && !mod && hasDoc) {
         useEditor.setState({ tool: s.tool === "text" ? "select" : "text" });

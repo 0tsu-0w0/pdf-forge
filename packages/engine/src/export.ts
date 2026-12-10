@@ -7,6 +7,12 @@
  */
 import {
   addRotation,
+  annotationOpacity,
+  annotationPaths,
+  apply,
+  contentToDisplayMatrix,
+  type Annotation,
+  type AnnotPath,
   chain,
   compose,
   displayRotation,
@@ -36,7 +42,7 @@ import {
   type PageRef,
 } from "@pdf-forge/core";
 import type { FontSubsetter } from "./font-subset";
-import type { PdfDocument, PdfiumEngine } from "./pdfium-engine";
+import { appearanceStream, type AnnotSpec, type PathSeg, type PdfDocument, type PdfiumEngine, type VectorPath } from "./pdfium-engine";
 
 export interface ExportSource {
   bytes: Uint8Array;
@@ -160,6 +166,7 @@ export async function exportDocument(
       }
 
       if (page.overlays.length) placeOverlays(out, i, page, g.size.height, userFromDisplay, images, font);
+      if (page.annotations?.length) placeAnnotations(out, i, page, chain(contentToDisplayMatrix(page), [1, 0, 0, -1, 0, g.size.height], userFromDisplay));
       const items = decorationItems(state, i, ctx);
       if (items.length) placeDecorations(out, i, items, g.size.height, userFromDisplay, images, font);
     }
@@ -320,4 +327,80 @@ function placeOverlays(
       }
     }
   });
+}
+
+const rgb = (hex: string) => parseHexColor(hex);
+
+/** 注釈の形を、ページ座標の図形に */
+function toVector(paths: AnnotPath[], m: Matrix, opacity: number): VectorPath[] {
+  const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+  return paths.map((p) => ({
+    segs: p.segs.map((seg): PathSeg => {
+      if (seg[0] === "Z") return ["Z"];
+      const n: number[] = [];
+      for (let j = 1; j < seg.length; j += 2) n.push(...apply(m, seg[j] as number, seg[j + 1] as number));
+      return [seg[0], ...n] as PathSeg;
+    }),
+    ...(p.stroke && { stroke: { rgb: rgb(p.stroke.color), width: p.stroke.width * k } }),
+    ...(p.fill && { fill: rgb(p.fill) }),
+    opacity,
+  }));
+}
+
+function boundsOf(paths: VectorPath[]): { left: number; bottom: number; right: number; top: number } {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  let pad = 0;
+  for (const p of paths) {
+    pad = Math.max(pad, (p.stroke?.width ?? 0) / 2 + 1);
+    for (const seg of p.segs) {
+      for (let j = 1; j < seg.length; j += 2) {
+        xs.push(seg[j] as number);
+        ys.push(seg[j + 1] as number);
+      }
+    }
+  }
+  return { left: Math.min(...xs) - pad, bottom: Math.min(...ys) - pad, right: Math.max(...xs) + pad, top: Math.max(...ys) + pad };
+}
+
+/**
+ * 注釈を付ける。m は元ページの座標 → PDF のページ座標。
+ * 確定（フラット化）済みのものはページの中身として描き、それ以外は PDF の注釈にする（見た目も付ける）。
+ */
+function placeAnnotations(out: PdfDocument, index: number, page: PageRef, m: Matrix) {
+  const list = page.annotations ?? [];
+  const flat = list.filter((a) => a.flattened);
+  if (flat.length) {
+    out.editPage(index, (e) => {
+      for (const a of flat) for (const p of toVector(annotationPaths(a), m, annotationOpacity(a))) e.addPath(p);
+    });
+  }
+  const specs = list.filter((a) => !a.flattened).map((a) => annotSpec(a, m));
+  out.addAnnotations(index, specs);
+}
+
+function annotSpec(a: Annotation, m: Matrix): AnnotSpec {
+  const paths = toVector(annotationPaths(a), m, 1);
+  const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+  const base = { rect: boundsOf(paths), color: rgb(a.color), opacity: annotationOpacity(a), appearance: appearanceStream(paths) };
+  const pt = (p: [number, number]) => apply(m, p[0], p[1]);
+  switch (a.type) {
+    case "shape":
+      if (a.shape === "rect") return { ...base, subtype: "square", borderWidth: a.width * k };
+      if (a.shape === "ellipse") return { ...base, subtype: "circle", borderWidth: a.width * k };
+      // 直線・矢印は手書きの線として持つ（見た目は appearance）
+      return { ...base, subtype: "ink", borderWidth: a.width * k, ink: paths.map((p) => p.segs.filter((s) => s[0] !== "Z").map((s) => [s[1], s[2]] as [number, number])) };
+    case "ink":
+      return { ...base, subtype: "ink", borderWidth: a.width * k, ink: a.strokes.map((s) => s.map(pt)) };
+    case "markup":
+      return {
+        ...base,
+        subtype: a.kind,
+        // 左上・右上・左下・右下（元ページの座標で。ページ座標では回転していることがある）
+        quads: a.rects.map((r) => [...pt([r.left, r.top]), ...pt([r.right, r.top]), ...pt([r.left, r.bottom]), ...pt([r.right, r.bottom])]),
+        ...(a.text ? { contents: a.text } : {}),
+      };
+    case "note":
+      return { ...base, subtype: "text", contents: a.text };
+  }
 }

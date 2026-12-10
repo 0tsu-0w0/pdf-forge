@@ -3,6 +3,7 @@ import { formatPageRange, pageGeometry, parsePageRange, ptToMm } from "@pdf-forg
 import { deleteOverlay, imagesToPdfWithDialog, openWithDialog, patchOverlay, selectByIndices } from "../state/actions";
 import { dismissToast, getDoc, useDoc, useEditor, useIsDirty } from "../state/store";
 import { OutlinePanel, useDocumentOutline } from "./OutlinePanel";
+import { AnnotationList, AnnotationProps } from "./AnnotationPanel";
 import { PageList } from "./PageList";
 
 export function Sidebar() {
@@ -12,8 +13,11 @@ export function Sidebar() {
   const [error, setError] = useState("");
   const indices = doc.pages.map((p, i) => (selection.includes(p.id) ? i : -1)).filter((i) => i >= 0);
   const outline = useDocumentOutline();
-  const [tab, setTab] = useState<"pages" | "outline">("pages");
+  const tab = useEditor((s) => s.sidebarTab);
+  const setTab = (t: "pages" | "outline" | "annotations") => useEditor.setState({ sidebarTab: t });
+  const annotationCount = doc.pages.reduce((n, p) => n + (p.annotations?.length ?? 0), 0);
   const showOutline = tab === "outline" && outline.length > 0;
+  const showAnnotations = tab === "annotations";
 
   const apply = () => {
     try {
@@ -29,19 +33,28 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar" aria-label="ページ一覧">
-      {outline.length > 0 && (
+      {(outline.length > 0 || annotationCount > 0 || showAnnotations) && (
         <div className="sidebar-tabs" role="tablist">
-          <button role="tab" aria-selected={!showOutline} onClick={() => setTab("pages")}>
+          <button role="tab" aria-selected={!showOutline && !showAnnotations} onClick={() => setTab("pages")}>
             ページ
           </button>
-          <button role="tab" aria-selected={showOutline} onClick={() => setTab("outline")} data-testid="tab-outline">
-            しおり
+          {outline.length > 0 && (
+            <button role="tab" aria-selected={showOutline} onClick={() => setTab("outline")} data-testid="tab-outline">
+              しおり
+            </button>
+          )}
+          <button role="tab" aria-selected={showAnnotations} onClick={() => setTab("annotations")} data-testid="tab-annotations">
+            注釈{annotationCount > 0 && <span className="tab-count">{annotationCount}</span>}
           </button>
         </div>
       )}
       {showOutline ? (
         <div className="sidebar-list">
           <OutlinePanel items={outline} />
+        </div>
+      ) : showAnnotations ? (
+        <div className="sidebar-list">
+          <AnnotationList />
         </div>
       ) : (
         <>
@@ -80,8 +93,12 @@ export function PropertiesPanel() {
   const selection = useEditor((s) => s.selection);
   const activePageId = useEditor((s) => s.activePageId);
 
+  const selectedAnnotation = useEditor((s) => s.selectedAnnotation);
   const page = selectedOverlay ? doc.pages.find((p) => p.id === selectedOverlay.pageId) : null;
   const overlay = page?.overlays.find((o) => o.id === selectedOverlay!.overlayId);
+  const annPage = selectedAnnotation ? doc.pages.find((p) => p.id === selectedAnnotation.pageId) : null;
+  const annotation = annPage?.annotations?.find((a) => a.id === selectedAnnotation!.id);
+  if (annPage && annotation) return <AnnotationProps page={annPage} annotation={annotation} />;
 
   if (page && overlay) {
     return (
@@ -144,6 +161,8 @@ export function PropertiesPanel() {
         <dd>{active.resize ? { fit: "縦横比を保つ", stretch: "引き伸ばし", none: "拡大縮小なし" }[active.resize.mode] : "なし"}</dd>
         <dt>書き込み</dt>
         <dd>{active.overlays.length}件</dd>
+        <dt>注釈</dt>
+        <dd>{active.annotations?.length ?? 0}件</dd>
       </dl>
       <p className="hint">
         サムネイルは Ctrl＋クリックで複数選択、Shift＋クリックで範囲選択。ドラッグで並べ替えられます。
