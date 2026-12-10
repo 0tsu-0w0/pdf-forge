@@ -13,7 +13,7 @@ import { PageFrame } from "./PageFrame";
 const close = () => useEditor.setState({ dialog: null });
 
 /** 書き込み・注釈・入力欄のあるページは白紙にしない */
-const hasMarks = (p: PageRef) => p.overlays.length > 0 || (p.annotations?.length ?? 0) > 0;
+const hasMarks = (p: PageRef) => p.overlays.length > 0 || (p.annotations?.length ?? 0) > 0 || (p.fields?.length ?? 0) > 0;
 
 /** 各ページのインクの割合（空白ページは 0、書き込みなどがあれば 1） */
 async function measure(pages: PageRef[], onProgress: (done: number, total: number) => void): Promise<number[]> {

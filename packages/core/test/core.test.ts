@@ -58,6 +58,20 @@ import {
   undo,
   type DocumentState,
   type SourceInfo,
+  createStamp,
+  stampLines,
+  stampSize,
+  estimateTextWidth,
+  annotationBounds as stampBounds,
+  createImageStamp,
+  addField,
+  createField,
+  updateField,
+  removeField,
+  uniqueFieldName,
+  usedFieldNames,
+  createdFieldValues,
+  FIELD_NAME_PATTERN,
 } from "../src";
 
 const A4 = PAPER_SIZES.A4;
@@ -542,5 +556,60 @@ describe("P2：しおり編集・背景・白紙判定", () => {
     // 文字のような横線が数本
     const text = make((x, y) => (y % 20 === 0 && y > 10 && y < 130 && x > 10 && x < 90 ? 0 : 250));
     expect(isBlankRatio(inkRatio(text, w, h))).toBe(false);
+  });
+});
+
+describe("P2：スタンプ・入力欄の作成", () => {
+  it("スタンプ：文字の長さに合わせた大きさ、枠の中に収まる文字の配置", () => {
+    expect(estimateTextWidth("承認")).toBe(2);
+    expect(estimateTextWidth("OK")).toBeCloseTo(1.2);
+    const s1 = stampSize("済", undefined, "box");
+    const s2 = stampSize("確認済", undefined, "box");
+    expect(s2.width).toBeGreaterThan(s1.width);
+    expect(stampSize("承認", "2026.12.10", "box").height).toBeGreaterThan(s1.height);
+    const round = stampSize("済", undefined, "round");
+    expect(round.width).toBe(round.height);
+
+    const a = createStamp({ label: "承認", sub: "2026.12.10", color: "#d32f2f", shape: "box" }, 100, 100);
+    expect((a.rect.left + a.rect.right) / 2).toBeCloseTo(100);
+    const lines = stampLines(a);
+    expect(lines.map((l) => l.text)).toEqual(["承認", "2026.12.10"]);
+    for (const l of lines) {
+      expect(l.y).toBeGreaterThan(a.rect.top);
+      expect(l.y).toBeLessThan(a.rect.bottom);
+      expect(l.size * estimateTextWidth(l.text)).toBeLessThanOrEqual(a.rect.right - a.rect.left);
+    }
+    expect(lines[0].size).toBeGreaterThan(lines[1].size);
+    expect(stampBounds(a)).toEqual(a.rect);
+    const moved = translateAnnotation(a, 10, -5);
+    expect(moved.type === "stamp" && moved.rect.left).toBeCloseTo(a.rect.left + 10);
+  });
+
+  it("画像のスタンプは文書が参照する画像に含まれる", () => {
+    const page = blankPage({ width: 300, height: 300 });
+    const s: DocumentState = { pages: [{ ...page, annotations: [createImageStamp("img1", "印影", 2, 50, 50, 100)] }] };
+    const stamp = s.pages[0].annotations![0];
+    expect(stamp.type === "stamp" && stamp.rect.bottom - stamp.rect.top).toBeCloseTo(50);
+    expect([...referencedResources(s).images]).toEqual(["img1"]);
+  });
+
+  it("入力欄：重ならない名前・追加・変更・削除・書き出す値", () => {
+    let s: DocumentState = { pages: [blankPage({ width: 300, height: 300 })] };
+    const id = s.pages[0].id;
+    const source = { fields: [{ page: 0, name: "text1", type: "text" as const, rect: { left: 0, top: 0, right: 1, bottom: 1 }, value: "" }] };
+    expect(uniqueFieldName("text", usedFieldNames(s, [source]))).toBe("text2");
+    const t = createField("text", "text2", 10, 20);
+    expect(t.rect).toEqual({ left: 10, top: 20, right: 170, bottom: 42 });
+    s = addField(s, id, { ...t, value: "山田" });
+    s = addField(s, id, { ...createField("checkbox", "check1", 10, 60), value: true });
+    const c = createField("combobox", "choice1", 10, 90);
+    expect(c.options).toHaveLength(2);
+    s = addField(s, id, c);
+    s = updateField(s, id, c.id, { value: "選択肢2" });
+    expect(createdFieldValues(s.pages[0].fields!)).toEqual({ text2: "山田", choice1: "選択肢2" });
+    s = removeField(s, id, t.id);
+    expect(s.pages[0].fields!.map((f) => f.name)).toEqual(["check1", "choice1"]);
+    expect(FIELD_NAME_PATTERN.test("name_1-a")).toBe(true);
+    expect(FIELD_NAME_PATTERN.test("氏名")).toBe(false);
   });
 });

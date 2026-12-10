@@ -556,6 +556,70 @@ try {
   check(firstFill >= 0 && firstFill < firstText, "背景はページの文字より先（下）に描かれる");
   await bDoc.cleanup();
 
+  // スタンプ（既定・自作）と入力欄の作成
+  const sFrame = page.locator(".viewer .page-frame").first();
+  await sFrame.scrollIntoViewIfNeeded();
+  const clickAt = async (x, y) => {
+    const b = await sFrame.boundingBox();
+    await page.mouse.click(b.x + x, b.y + y);
+  };
+  await page.getByTestId("annot-menu").click();
+  await page.getByTestId("annot-tool-stamp").click();
+  await page.getByTestId("stamp-preset").first().click();
+  await clickAt(150, 120);
+  await page.getByTestId("stamp-bigger").click();
+  await page.getByTestId("annot-menu").click();
+  await page.getByTestId("annot-tool-stamp").click();
+  await page.getByTestId("stamp-label").fill("検印");
+  await page.getByTestId("stamp-shape").selectOption("round");
+  await page.getByTestId("stamp-save").click();
+  await clickAt(320, 120);
+  check((await page.locator(".viewer [data-annot-type=stamp]").count()) === 2, "スタンプを2つ置く（既定・自作）");
+  await page.getByTestId("annot-menu").click();
+  await page.getByTestId("annot-tool-stamp").click();
+  check((await page.getByTestId("stamp-custom").count()) === 1, "自作のスタンプが一覧に残る");
+  await page.locator(".modal").getByText("閉じる").click();
+
+  await page.getByTestId("form-menu").click();
+  await page.getByTestId("form-tool-field-text").click();
+  await clickAt(60, 220);
+  await page.getByTestId("field-value").fill("山田");
+  await page.getByTestId("form-menu").click();
+  await page.getByTestId("form-tool-field-checkbox").click();
+  await clickAt(60, 270);
+  await page.getByTestId("field-value").check();
+  await page.getByTestId("form-menu").click();
+  await page.getByTestId("form-tool-field-combobox").click();
+  await clickAt(60, 310);
+  await page.getByTestId("field-name").fill("text1");
+  await page.getByTestId("field-name").press("Enter");
+  check(await page.getByText("同じ名前の欄があります").isVisible(), "同じ名前の欄は付けられない");
+  await page.getByTestId("field-name").fill("size");
+  await page.getByTestId("field-name").press("Enter");
+  await page.getByTestId("field-options").fill("S\nM\nL");
+  await page.getByTestId("field-name").click();
+  await page.getByTestId("field-value").selectOption("M");
+  // 動かす
+  const fBox = await page.locator("[data-testid=created-field][data-name=size]").boundingBox();
+  await page.mouse.move(fBox.x + 20, fBox.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(fBox.x + 60, fBox.y + 30, { steps: 4 });
+  await page.mouse.up();
+  const fBox2 = await page.locator("[data-testid=created-field][data-name=size]").boundingBox();
+  check(Math.abs(fBox2.x - fBox.x - 40) < 2 && Math.abs(fBox2.y - fBox.y - 20) < 2, "作った欄をドラッグで動かす");
+  await shot("11-stamps-fields");
+
+  const [sDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("save").click()]);
+  const sDoc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(await sDl.path())) }).promise;
+  const sAnnots = await (await sDoc.getPage(1)).getAnnotations();
+  const stamps = sAnnots.filter((a) => a.subtype === "Stamp");
+  check(stamps.length === 2 && stamps.some((a) => (a.contentsObj?.str ?? "").includes("承認")), `保存した PDF にスタンプの注釈が入る（${stamps.length}個）`);
+  const sWidgets = Object.fromEntries(sAnnots.filter((a) => a.subtype === "Widget").map((a) => [a.fieldName, a]));
+  check(sWidgets.text1?.fieldType === "Tx" && sWidgets.text1.fieldValue === "山田", `保存した PDF にテキスト欄が入る（${sWidgets.text1?.fieldValue}）`);
+  check(sWidgets.check1?.fieldType === "Btn" && sWidgets.check1.fieldValue === "Yes", `チェックボックスがチェックされている（${sWidgets.check1?.fieldValue}）`);
+  check(sWidgets.size?.fieldType === "Ch" && sWidgets.size.fieldValue?.[0] === "M" && sWidgets.size.options?.length === 3, `ドロップダウンの選択肢と値（${JSON.stringify(sWidgets.size?.fieldValue)}）`);
+  await sDoc.cleanup();
+
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {
   failed = true;

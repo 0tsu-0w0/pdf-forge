@@ -19,13 +19,20 @@ import {
   type History,
   type ImageInfo,
   type SourceInfo,
+  type StampShape,
 } from "@pdf-forge/core";
 import type { SaveTarget } from "../platform";
 
 /** 注釈を描く道具 */
-export type AnnotTool = "highlight" | "underline" | "strikeout" | "rect" | "ellipse" | "line" | "arrow" | "ink" | "note";
-export type Tool = "select" | "text" | AnnotTool;
-export const isAnnotTool = (t: Tool): t is AnnotTool => t !== "select" && t !== "text";
+export type AnnotTool = "highlight" | "underline" | "strikeout" | "rect" | "ellipse" | "line" | "arrow" | "ink" | "note" | "stamp";
+/** 入力欄を置く道具 */
+export type FieldTool = "field-text" | "field-multiline" | "field-checkbox" | "field-combobox" | "field-listbox";
+export type Tool = "select" | "text" | AnnotTool | FieldTool;
+export const isFieldTool = (t: Tool): t is FieldTool => t.startsWith("field-");
+export const isAnnotTool = (t: Tool): t is AnnotTool => t !== "select" && t !== "text" && !isFieldTool(t);
+
+/** 置くスタンプ（文字、または画像） */
+export type StampChoice = { label: string; sub?: string; color: string; shape: StampShape } | { imageId: string; name: string; aspect: number };
 
 /** 本文の並べ方：連続・単ページ・見開き・見開き（表紙は1ページ） */
 export type ViewMode = "continuous" | "single" | "spread" | "spread-cover";
@@ -52,6 +59,11 @@ export function setViewOptions(patch: Partial<{ viewMode: ViewMode; dark: boolea
   }
 }
 
+export interface FieldRef {
+  pageId: string;
+  id: string;
+}
+
 export interface AnnotationRef {
   pageId: string;
   id: string;
@@ -71,6 +83,7 @@ export type Dialog =
   | { kind: "compress" }
   | { kind: "background" }
   | { kind: "blankPages" }
+  | { kind: "stamp" }
   | { kind: "password"; fileName: string; retry: boolean; resolve: (pw: string | null) => void }
   | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void }
   | ({ kind: "files"; resolve: (r: FilesResult | null) => void } & FilesRequest);
@@ -155,6 +168,10 @@ export interface EditorState {
   selectedAnnotation: AnnotationRef | null;
   /** 本文を編集中のコメント */
   editingNote: AnnotationRef | null;
+  /** 選択中の作った入力欄 */
+  selectedField: FieldRef | null;
+  /** スタンプの道具で置くもの */
+  stamp: StampChoice | null;
   /** 左の一覧のタブ */
   sidebarTab: "pages" | "outline" | "annotations";
   tool: Tool;
@@ -189,6 +206,8 @@ export const useEditor = create<EditorState>(() => ({
   editingOverlay: null,
   selectedAnnotation: null,
   editingNote: null,
+  selectedField: null,
+  stamp: null,
   sidebarTab: "pages",
   tool: "select",
   zoom: 1,
@@ -223,6 +242,8 @@ function reconcile(s: EditorState, doc: DocumentState): Partial<EditorState> {
   const overlayAlive = page && page.overlays.some((o) => o.id === s.selectedOverlay!.overlayId);
   const annPage = s.selectedAnnotation && doc.pages.find((p) => p.id === s.selectedAnnotation!.pageId);
   const annAlive = !!annPage?.annotations?.some((a) => a.id === s.selectedAnnotation!.id && !a.flattened);
+  const fieldPage = s.selectedField && doc.pages.find((p) => p.id === s.selectedField!.pageId);
+  const fieldAlive = !!fieldPage?.fields?.some((f) => f.id === s.selectedField!.id);
   const notePage = s.editingNote && doc.pages.find((p) => p.id === s.editingNote!.pageId);
   const noteAlive = !!notePage?.annotations?.some((a) => a.id === s.editingNote!.id && !a.flattened);
   return {
@@ -230,6 +251,7 @@ function reconcile(s: EditorState, doc: DocumentState): Partial<EditorState> {
     activePageId,
     selectedAnnotation: annAlive ? s.selectedAnnotation : null,
     editingNote: noteAlive ? s.editingNote : null,
+    selectedField: fieldAlive ? s.selectedField : null,
     anchor: s.anchor && ids.has(s.anchor) ? s.anchor : null,
     selectedOverlay: overlayAlive ? s.selectedOverlay : null,
     editingOverlay: overlayAlive ? s.editingOverlay : null,

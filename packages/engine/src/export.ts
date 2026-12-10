@@ -41,9 +41,15 @@ import {
   type Matrix,
   type Rotation,
   type PageRef,
+  type AnnotRect,
+  type FieldDef,
+  type StampAnnotation,
+  createdFieldValues,
+  stampChars,
+  stampLines,
 } from "@pdf-forge/core";
 import type { FontSubsetter } from "./font-subset";
-import { appearanceStream, type AnnotSpec, type FormText, type PathSeg, type PdfDocument, type PdfiumEngine, type VectorPath } from "./pdfium-engine";
+import { appearanceStream, type AnnotSpec, type FieldSpec, type FormText, type PageEditor, type PathSeg, type PdfDocument, type PdfiumEngine, type VectorPath } from "./pdfium-engine";
 
 export interface ExportSource {
   bytes: Uint8Array;
@@ -138,6 +144,8 @@ export async function exportDocument(
     if (options.signal?.aborted) throw new ExportAbortedError();
   };
 
+  const createdFields: FieldDef[] = [];
+  let usedNames: Set<string> | null = null;
   try {
     if (options.signal?.aborted) throw new ExportAbortedError();
     const font = loadFontIfNeeded(out, state, options, ctx);
@@ -183,12 +191,28 @@ export async function exportDocument(
       const under = backgroundItems(state, i);
       if (under.length) placeDecorations(out, i, under, g.size.height, userFromDisplay, images, font, true);
       if (page.overlays.length) placeOverlays(out, i, page, g.size.height, userFromDisplay, images, font);
-      if (page.annotations?.length) placeAnnotations(out, i, page, chain(contentToDisplayMatrix(page), [1, 0, 0, -1, 0, g.size.height], userFromDisplay));
+      const contentToPage = chain(contentToDisplayMatrix(page), [1, 0, 0, -1, 0, g.size.height], userFromDisplay);
+      if (page.annotations?.length) placeAnnotations(out, i, page, contentToPage, images, font);
+      if (page.fields?.length) {
+        // 複製したページなどで名前が重なれば、後のものに番号を付けて別の欄にする
+        usedNames ??= new Set(out.formFields().map((f) => f.name));
+        const fields = page.fields.map((f) => {
+          let name = f.name;
+          for (let n = 2; usedNames!.has(name); n++) name = `${f.name}_${n}`;
+          usedNames!.add(name);
+          return name === f.name ? f : { ...f, name };
+        });
+        out.addFormFields(i, fields.map((f) => fieldSpec(f, contentToPage)));
+        createdFields.push(...fields);
+      }
       const items = decorationItems(state, i, ctx);
       if (items.length) placeDecorations(out, i, items, g.size.height, userFromDisplay, images, font);
     }
 
     await checkpoint(pageCount, true);
+    // 作った入力欄に最初の値を入れる（日本語などはページに描く）
+    const fieldValues = createdFieldValues(createdFields);
+    if (Object.keys(fieldValues).length) drawFormTexts(out, out.fillForm(fieldValues), options);
     if (inPlace && state.outline) {
       // しおりを編集していれば、元ファイルのしおりを置き換える
       out.clearOutline();
@@ -297,7 +321,10 @@ function displayFromUser(box: { left: number; bottom: number; right: number; top
 
 function loadFontIfNeeded(out: PdfDocument, state: DocumentState, options: ExportOptions, ctx: DecorationContext): number | null {
   let chars = decorationChars(state, ctx);
-  for (const p of state.pages) for (const o of p.overlays) if (o.type === "text") chars += o.text;
+  for (const p of state.pages) {
+    for (const o of p.overlays) if (o.type === "text") chars += o.text;
+    for (const a of p.annotations ?? []) if (a.type === "stamp") chars += stampChars(a);
+  }
   chars = chars.replace(/\s/g, "");
   if (!chars) return null;
   if (!options.font) throw new Error("テキストを書き出すためのフォントがありません");
@@ -412,16 +439,65 @@ function boundsOf(paths: VectorPath[]): { left: number; bottom: number; right: n
  * 注釈を付ける。m は元ページの座標 → PDF のページ座標。
  * 確定（フラット化）済みのものはページの中身として描き、それ以外は PDF の注釈にする（見た目も付ける）。
  */
-function placeAnnotations(out: PdfDocument, index: number, page: PageRef, m: Matrix) {
+function placeAnnotations(out: PdfDocument, index: number, page: PageRef, m: Matrix, images: ReadonlyMap<string, ExportImage>, font: number | null) {
   const list = page.annotations ?? [];
   const flat = list.filter((a) => a.flattened);
   if (flat.length) {
     out.editPage(index, (e) => {
-      for (const a of flat) for (const p of toVector(annotationPaths(a), m, annotationOpacity(a))) e.addPath(p);
+      for (const a of flat) {
+        if (a.type === "stamp") drawStamp(out, e, a, m, images, font);
+        else for (const p of toVector(annotationPaths(a), m, annotationOpacity(a))) e.addPath(p);
+      }
     });
   }
-  const specs = list.filter((a) => !a.flattened).map((a) => annotSpec(a, m));
-  out.addAnnotations(index, specs);
+  const live = list.filter((a) => !a.flattened);
+  out.addAnnotations(
+    index,
+    live.flatMap((a) => (a.type === "stamp" ? [] : [annotSpec(a, m)])),
+  );
+  for (const a of live) {
+    if (a.type !== "stamp") continue;
+    out.addStamp(index, { rect: rectBounds(a.rect, m), color: rgb(a.color), contents: [a.label, a.sub].filter(Boolean).join(" ") }, (e) => drawStamp(out, e, a, m, images, font));
+  }
+}
+
+/** 元ページの座標の矩形を、ページ座標で囲む矩形に */
+function rectBounds(r: AnnotRect, m: Matrix): { left: number; bottom: number; right: number; top: number } {
+  const pts = [apply(m, r.left, r.top), apply(m, r.right, r.top), apply(m, r.left, r.bottom), apply(m, r.right, r.bottom)];
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  return { left: Math.min(...xs), bottom: Math.min(...ys), right: Math.max(...xs), top: Math.max(...ys) };
+}
+
+/** スタンプを描く（枠・文字・画像）。m は元ページの座標 → ページ座標 */
+function drawStamp(doc: PdfDocument, e: PageEditor, a: StampAnnotation, m: Matrix, images: ReadonlyMap<string, ExportImage>, font: number | null) {
+  for (const p of toVector(annotationPaths(a), m, 1)) e.addPath(p);
+  const r = a.rect;
+  if (a.imageId) {
+    const img = images.get(a.imageId);
+    if (!img) throw new Error(`画像 ${a.imageId} が見つかりません`);
+    // 単位正方形（y上向き）→ 元ページの矩形（上下を反転）→ ページ座標
+    e.addImage(img.bytes, img.kind, chain([r.right - r.left, 0, 0, -(r.bottom - r.top), r.left, r.bottom], m));
+    return;
+  }
+  if (font === null) throw new Error("スタンプの文字を書き出すためのフォントがありません");
+  for (const line of stampLines(a)) {
+    const w = doc.measureText(font, line.text, line.size);
+    e.addText(font, line.text, line.size, chain([1, 0, 0, -1, line.x - w / 2, line.y], m), rgb(a.color));
+  }
+}
+
+/** 作った入力欄の、書き出す形 */
+function fieldSpec(f: FieldDef, m: Matrix): FieldSpec {
+  return {
+    type: f.type,
+    name: f.name,
+    rect: rectBounds(f.rect, m),
+    ...(f.multiline ? { multiline: true } : {}),
+    ...(f.required ? { required: true } : {}),
+    ...(f.options ? { options: f.options } : {}),
+    ...(f.type === "checkbox" && f.value === true ? { checked: true } : {}),
+  };
 }
 
 function annotSpec(a: Annotation, m: Matrix): AnnotSpec {
@@ -447,6 +523,8 @@ function annotSpec(a: Annotation, m: Matrix): AnnotSpec {
       };
     case "note":
       return { ...base, subtype: "text", contents: a.text };
+    case "stamp":
+      throw new Error("スタンプは addStamp で付ける");
   }
 }
 

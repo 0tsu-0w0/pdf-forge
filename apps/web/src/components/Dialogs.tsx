@@ -14,6 +14,7 @@ import { insertBlank, neighborSize, resizeEachOriented, resizeTargets } from "..
 import { getDoc, useEditor } from "../state/store";
 import { AlignGrid, BackgroundDialog, HeaderFooterDialog, PageNumberDialog, WatermarkDialog } from "./DecorationDialogs";
 import { BlankPagesDialog } from "./BlankPagesDialog";
+import { StampDialog } from "./StampDialog";
 import { SignatureDialog } from "./SignatureDialog";
 import { CropDialog } from "./CropDialog";
 import { DocPropsDialog } from "./DocPropsDialog";
@@ -71,6 +72,8 @@ export function Dialogs() {
       return <BackgroundDialog />;
     case "blankPages":
       return <BlankPagesDialog />;
+    case "stamp":
+      return <StampDialog />;
     case "exportImages":
       return <ExportImagesDialog />;
     case "compress":

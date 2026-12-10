@@ -6,6 +6,7 @@
  */
 import { contentToDisplay, pageGeometry, type Matrix } from "./geometry";
 import { newId } from "./operations";
+import { stampPaths } from "./stamps";
 import type { Annotation, AnnotRect, DocumentState, MarkupKind, PageRef, Point } from "./types";
 
 /** コメントのアイコンの大きさ（pt、元ページの座標で） */
@@ -97,6 +98,8 @@ export function annotationPaths(a: Annotation): AnnotPath[] {
         const y = a.kind === "underline" ? r.bottom - w / 2 : (r.top + r.bottom) / 2;
         return { segs: polyline([[r.left, y], [r.right, y]]), stroke: { color: a.color, width: w } };
       });
+    case "stamp":
+      return stampPaths(a);
     case "note": {
       const [x, y] = a.at;
       const s = NOTE_SIZE;
@@ -125,6 +128,7 @@ export function normRect(p: Point, q: Point): AnnotRect {
 
 /** 注釈が占める範囲（線の太さ・矢印の頭を含む） */
 export function annotationBounds(a: Annotation): AnnotRect {
+  if (a.type === "stamp") return { ...a.rect };
   const pts: Point[] = [];
   let pad = 0;
   for (const p of annotationPaths(a)) {
@@ -152,6 +156,8 @@ export function translateAnnotation<T extends Annotation>(a: T, du: number, dv: 
       return { ...a, rects: a.rects.map((r) => ({ left: r.left + du, right: r.right + du, top: r.top + dv, bottom: r.bottom + dv })) };
     case "note":
       return { ...a, at: mv(a.at) };
+    case "stamp":
+      return { ...a, rect: { left: a.rect.left + du, right: a.rect.right + du, top: a.rect.top + dv, bottom: a.rect.bottom + dv } };
   }
 }
 
@@ -238,6 +244,7 @@ const TYPE_LABELS: Record<string, string> = {
   arrow: "矢印",
   ink: "手書き",
   note: "コメント",
+  stamp: "スタンプ",
 };
 
 /** 一覧に出す種類の名前 */

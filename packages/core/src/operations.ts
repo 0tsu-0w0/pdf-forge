@@ -268,6 +268,7 @@ export function referencedResources(state: DocumentState): { sources: Set<string
   for (const p of state.pages) {
     if (p.content.kind === "pdf") sources.add(p.content.sourceId);
     for (const o of p.overlays) if (o.type === "image") images.add(o.imageId);
+    for (const a of p.annotations ?? []) if (a.type === "stamp" && a.imageId) images.add(a.imageId);
   }
   for (const id of decorationImages(state)) images.add(id);
   return { sources, images };

@@ -19,6 +19,7 @@ export function setTool(tool: Tool) {
     editingNote: null,
     selectedOverlay: null,
     editingOverlay: null,
+    selectedField: null,
   }));
 }
 
@@ -31,7 +32,7 @@ export function createAnnotation(pageId: string, a: Annotation) {
 }
 
 export function selectAnnotation(pageId: string, id: string) {
-  useEditor.setState({ selectedAnnotation: { pageId, id }, activePageId: pageId, selectedOverlay: null, editingOverlay: null });
+  useEditor.setState({ selectedAnnotation: { pageId, id }, activePageId: pageId, selectedOverlay: null, editingOverlay: null, selectedField: null });
 }
 
 export function moveAnnotation(pageId: string, id: string, du: number, dv: number) {

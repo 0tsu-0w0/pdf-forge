@@ -15,8 +15,12 @@ import {
   contentPtPerDisplayPt,
   contentToDisplayMatrix,
   invert,
+  createImageStamp,
+  createStamp,
   markupAnnotation,
   newId,
+  stampLines,
+  type StampAnnotation,
   NOTE_SIZE,
   pageGeometry,
   translateAnnotation,
@@ -28,6 +32,7 @@ import {
   type PathSeg,
   type Point,
 } from "@pdf-forge/core";
+import { imageUrl } from "../lib/image-urls";
 import { pdf } from "../lib/pdf-client";
 import { createAnnotation, deleteAnnotation, moveAnnotation, patchAnnotation, selectAnnotation } from "../state/annotations";
 import { amend, discardLast, isAnnotTool, toast, useEditor, type AnnotTool } from "../state/store";
@@ -64,9 +69,10 @@ function AnnotationShape({ a, hitWidth, interactive, onPointerDown, onDoubleClic
           strokeLinejoin="round"
         />
       ))}
+      {a.type === "stamp" && <StampContent a={a} />}
       {interactive && (
         <g className="annot-hit" onPointerDown={onPointerDown} onDoubleClick={onDoubleClick}>
-          {a.type === "markup" || a.type === "note" ? (
+          {a.type === "markup" || a.type === "note" || a.type === "stamp" ? (
             <path d={rectD(annotationBounds(a))} fill="transparent" stroke="none" pointerEvents="all" />
           ) : (
             paths.map((p, i) => (
@@ -77,6 +83,23 @@ function AnnotationShape({ a, hitWidth, interactive, onPointerDown, onDoubleClic
       )}
       {a.type === "note" && a.text && <title>{a.text}</title>}
     </g>
+  );
+}
+
+/** スタンプの文字・画像（枠は annotationPaths） */
+function StampContent({ a }: { a: StampAnnotation }) {
+  const r = a.rect;
+  if (a.imageId) {
+    return <image href={imageUrl(a.imageId)} x={r.left} y={r.top} width={r.right - r.left} height={r.bottom - r.top} preserveAspectRatio="none" />;
+  }
+  return (
+    <>
+      {stampLines(a).map((l, i) => (
+        <text key={i} x={l.x} y={l.y} fontSize={l.size} fill={a.color} textAnchor="middle" className="stamp-text">
+          {l.text}
+        </text>
+      ))}
+    </>
   );
 }
 
@@ -221,6 +244,21 @@ function DrawSurface({ page, tool, k, toContent, unit, setDraft }: {
     const start = at(e);
     const color = ANNOTATION_COLORS[tool === "highlight" || tool === "underline" || tool === "strikeout" || tool === "ink" || tool === "note" ? tool : "shape"];
 
+    if (tool === "stamp") {
+      const choice = useEditor.getState().stamp;
+      if (!choice) return;
+      const stamp = "imageId" in choice ? createImageStamp(choice.imageId, choice.name, choice.aspect, start[0], start[1], 120 * unit) : createStamp(choice, start[0], start[1]);
+      if (!("imageId" in choice) && unit !== 1) {
+        // 表示の大きさで見て同じ大きさにする（縮小したページでも大きくなりすぎない）
+        const cx = start[0];
+        const cy = start[1];
+        const r = stamp.rect;
+        stamp.rect = { left: cx + (r.left - cx) * unit, right: cx + (r.right - cx) * unit, top: cy + (r.top - cy) * unit, bottom: cy + (r.bottom - cy) * unit };
+      }
+      createAnnotation(page.id, stamp);
+      useEditor.setState({ tool: "select" });
+      return;
+    }
     if (tool === "note") {
       createAnnotation(page.id, { id: newId("a"), type: "note", color, at: [start[0] - NOTE_SIZE / 2, start[1] - NOTE_SIZE / 2], text: "", created: new Date().toISOString() });
       useEditor.setState({ tool: "select" });
@@ -311,6 +349,7 @@ function toolSample(tool: AnnotTool): Annotation {
   if (tool === "highlight" || tool === "underline" || tool === "strikeout") return markupAnnotation(tool, []);
   if (tool === "ink") return { id: "", type: "ink", color: "", strokes: [], width: 1 };
   if (tool === "note") return { id: "", type: "note", color: "", at: [0, 0], text: "" };
+  if (tool === "stamp") return { id: "", type: "stamp", color: "", label: "", shape: "box", rect: { left: 0, top: 0, right: 0, bottom: 0 } };
   return { id: "", type: "shape", shape: tool, color: "", from: [0, 0], to: [0, 0], width: 1 };
 }
 
