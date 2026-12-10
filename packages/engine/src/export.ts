@@ -15,9 +15,12 @@ import {
   pageGeometry,
   decorationChars,
   decorationItems,
+  documentOutline,
+  remapOutline,
   formatDate,
   parseHexColor,
   rotate,
+  rotateMargins,
   scale,
   textBaselines,
   translate,
@@ -25,8 +28,11 @@ import {
   type DecorationItem,
   type DocumentMetadata,
   type DocumentState,
+  type OutlineItem,
   type SecuritySpec,
+  type Margins,
   type Matrix,
+  type Rotation,
   type PageRef,
 } from "@pdf-forge/core";
 import type { FontSubsetter } from "./font-subset";
@@ -54,6 +60,8 @@ export interface ExportOptions {
   decorationContext?: DecorationContext;
   /** 文書情報。文書（state.metadata）・title より優先 */
   metadata?: DocumentMetadata;
+  /** 元ファイルのしおりを引き継ぐか（既定は引き継ぐ） */
+  outline?: boolean;
   /** パスワード保護。省略時は文書（state.security）の設定 */
   security?: SecuritySpec | null;
 }
@@ -126,7 +134,9 @@ export async function exportDocument(
         out.importPages(src, [page.content.index], i);
         const total = addRotation(info.rotation, page.rotation);
         out.setRotation(i, (total / 90) as 0 | 1 | 2 | 3);
-        userFromDisplay = invert(displayFromUser(info.mediaBox, total));
+        const box = croppedBox(info.mediaBox, info.rotation, page.crop);
+        if (page.crop) out.setPageBox(i, box);
+        userFromDisplay = invert(displayFromUser(box, total));
       } else if (page.content.kind === "pdf") {
         const content = page.content;
         const src = openSource(content.sourceId, opened);
@@ -135,8 +145,11 @@ export async function exportDocument(
         const flat = flattened.get(content.sourceId) ?? openSource(content.sourceId, flattened);
         flat.flattenPage(content.index);
         const total = addRotation(info.rotation, page.rotation);
+        // 取り込む範囲（XObject の BBox）を切り抜いた範囲にする。同じページを別の切り抜きで使うこともあるので毎回設定する
+        const box = croppedBox(info.mediaBox, info.rotation, page.crop);
+        flat.setPageBox(content.index, box, true);
         const m = chain(
-          displayFromUser(info.mediaBox, total),
+          displayFromUser(box, total),
           scale(g.scaleX, g.scaleY),
           translate(g.offsetX, g.size.height - g.offsetY - g.content.height * g.scaleY),
         );
@@ -152,6 +165,15 @@ export async function exportDocument(
     }
 
     await checkpoint(pageCount, true);
+    if (options.outline !== false) {
+      // 元ファイルのしおりを、残ったページに付け替えて引き継ぐ
+      const outlines = new Map<string, OutlineItem[]>();
+      for (const p of state.pages) {
+        if (p.content.kind === "pdf" && !outlines.has(p.content.sourceId)) outlines.set(p.content.sourceId, openSource(p.content.sourceId, opened).outline());
+      }
+      const outline = documentOutline(state, outlines);
+      if (outline.length) out.addOutline(outline);
+    }
     applyDocInfo(out, state, options);
     return out.save();
   } finally {
@@ -189,12 +211,18 @@ export async function splitDocument(
 ): Promise<Uint8Array[]> {
   const src = engine.open(pdf);
   try {
+    const outline = src.outline();
     const result: Uint8Array[] = [];
     for (const [k, pages] of parts.entries()) {
       if (options.signal?.aborted) throw new ExportAbortedError();
       const out = engine.createEmpty();
       try {
         out.importPages(src, pages);
+        const local = remapOutline(outline, (p) => {
+          const i = pages.indexOf(p);
+          return i >= 0 ? i : null;
+        });
+        if (local.length) out.addOutline(local);
         applyDocInfo(out, state, options);
         result.push(out.save());
       } finally {
@@ -207,6 +235,15 @@ export async function splitDocument(
   } finally {
     src.close();
   }
+}
+
+type Box = { left: number; bottom: number; right: number; top: number };
+
+/** 元ページの範囲から、切り抜き（元ページの表示の向きで持っている量）を削った範囲 */
+function croppedBox(box: Box, sourceRotation: Rotation, crop: Margins | null | undefined): Box {
+  if (!crop) return { ...box };
+  const u = rotateMargins(crop, ((360 - sourceRotation) % 360) as Rotation);
+  return { left: box.left + u.left, bottom: box.bottom + u.bottom, right: box.right - u.right, top: box.top - u.top };
 }
 
 function dropEmpty<T extends object>(o: T | undefined): Partial<T> {

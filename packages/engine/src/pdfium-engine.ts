@@ -6,6 +6,7 @@
  * - 文書モデルから PDF を組み立てる処理は export.ts にある。
  */
 import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
+import type { OutlineItem } from "@pdf-forge/core";
 
 /** FPDF_FONT_TRUETYPE */
 const FONT_TRUETYPE = 2;
@@ -31,6 +32,18 @@ export interface PageInfo {
   rotation: 0 | 90 | 180 | 270;
   mediaBox: { left: number; bottom: number; right: number; top: number };
 }
+
+
+/** 元ページの表示座標（/Rotate を反映、左上原点・下向き +y、pt）の矩形 */
+export interface TextRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** FPDF_MATCHCASE */
+const MATCH_CASE = 1;
 
 /** パスワードが必要、または違う */
 export class PasswordError extends Error {
@@ -97,6 +110,7 @@ export class PdfiumEngine {
     utf16: (s: string) => this.utf16(s),
     heap: () => this.heap,
     heapF32: () => (this.m.pdfium as unknown as { HEAPF32: Float32Array }).HEAPF32,
+    heapF64: () => (this.m.pdfium as unknown as { HEAPF64: Float64Array }).HEAPF64,
     malloc: (n: number) => this.m.pdfium.wasmExports.malloc(n),
   };
 }
@@ -200,6 +214,90 @@ export class PdfDocument {
     });
   }
 
+  /**
+   * 文字列を探す。結果は見つかった箇所ごとの矩形（行をまたぐと複数）で、
+   * 元ページの表示座標（/Rotate を反映、左上原点）。
+   */
+  findText(index: number, query: string, { matchCase = false } = {}): TextRect[][] {
+    if (!query) return [];
+    const info = this.pageInfo(index);
+    const toDisplay = userToDisplay(info);
+    return this.withPage(index, (page) => {
+      const tp = this.m.FPDFText_LoadPage(page);
+      const q = this.engine._alloc.utf16(query);
+      const sch = this.m.FPDFText_FindStart(tp, q, matchCase ? MATCH_CASE : 0, 0);
+      const buf = this.engine._alloc.malloc(32);
+      const hits: TextRect[][] = [];
+      try {
+        while (this.m.FPDFText_FindNext(sch)) {
+          const start = this.m.FPDFText_GetSchResultIndex(sch);
+          const count = this.m.FPDFText_GetSchCount(sch);
+          const n = this.m.FPDFText_CountRects(tp, start, count);
+          const rects: TextRect[] = [];
+          for (let i = 0; i < n; i++) {
+            if (!this.m.FPDFText_GetRect(tp, i, buf, buf + 8, buf + 16, buf + 24)) continue;
+            const [l, t, r, b] = new Float64Array(this.engine._alloc.heapF64().buffer, buf, 4);
+            const [x0, y0] = toDisplay(l, t);
+            const [x1, y1] = toDisplay(r, b);
+            rects.push({ left: Math.min(x0, x1), top: Math.min(y0, y1), right: Math.max(x0, x1), bottom: Math.max(y0, y1) });
+          }
+          if (rects.length) hits.push(rects);
+        }
+      } finally {
+        this.engine._alloc.free(buf);
+        this.engine._alloc.free(q);
+        this.m.FPDFText_FindClose(sch);
+        this.m.FPDFText_ClosePage(tp);
+      }
+      return hits;
+    });
+  }
+
+  /** しおりを読む */
+  outline(): OutlineItem[] {
+    const walk = (parent: number, depth: number): OutlineItem[] => {
+      const items: OutlineItem[] = [];
+      // 壊れた（循環した）しおりで止まらないよう、深さと数を制限する
+      if (depth > 32) return items;
+      for (let bm = this.m.FPDFBookmark_GetFirstChild(this.ptr, parent); bm && items.length < 10000; bm = this.m.FPDFBookmark_GetNextSibling(this.ptr, bm)) {
+        const len = this.m.FPDFBookmark_GetTitle(bm, 0, 0);
+        let title = "";
+        if (len > 2) {
+          const p = this.engine._alloc.malloc(len);
+          this.m.FPDFBookmark_GetTitle(bm, p, len);
+          title = this.m.pdfium.UTF16ToString(p);
+          this.engine._alloc.free(p);
+        }
+        let dest = this.m.FPDFBookmark_GetDest(this.ptr, bm);
+        if (!dest) {
+          const action = this.m.FPDFBookmark_GetAction(bm);
+          if (action) dest = this.m.FPDFAction_GetDest(this.ptr, action);
+        }
+        const page = dest ? this.m.FPDFDest_GetDestPageIndex(this.ptr, dest) : -1;
+        items.push({ title, page: page >= 0 ? page : null, children: walk(bm, depth + 1) });
+      }
+      return items;
+    };
+    return walk(0, 0);
+  }
+
+  /** しおりを付ける（今あるしおりの後ろに足す）。page はこの文書のページ番号 */
+  addOutline(items: OutlineItem[], parent = 0): void {
+    for (const it of items) {
+      const title = this.engine._alloc.utf16(it.title);
+      const bm = this.m.EPDFBookmark_AppendChild(this.ptr, parent, title);
+      this.engine._alloc.free(title);
+      if (!bm) throw new Error("しおりを付けられませんでした");
+      if (it.page !== null && it.page < this.pageCount) {
+        this.withPage(it.page, (page) => {
+          const dest = this.m.EPDFDest_CreateXYZ(page, false, 0, false, 0, false, 0);
+          if (dest) this.m.EPDFBookmark_SetDest(this.ptr, bm, dest);
+        });
+      }
+      if (it.children.length) this.addOutline(it.children, bm);
+    }
+  }
+
   /** 別の文書のページを取り込む。pages 省略時は全ページ、at 省略時は末尾 */
   importPages(src: PdfDocument, pages?: number[], at = this.pageCount): void {
     const indices = pages ?? Array.from({ length: src.pageCount }, (_, i) => i);
@@ -226,6 +324,14 @@ export class PdfDocument {
   setRotation(index: number, quarterTurns: 0 | 1 | 2 | 3): void {
     this.withPage(index, (page) => {
       this.m.FPDFPage_SetRotation(page, quarterTurns);
+    });
+  }
+
+  /** 表示範囲（CropBox）を設定する。media も true なら MediaBox も同じにする（範囲外を本当に捨てる） */
+  setPageBox(index: number, box: PageInfo["mediaBox"], media = false): void {
+    this.withPage(index, (page) => {
+      this.m.FPDFPage_SetCropBox(page, box.left, box.bottom, box.right, box.top);
+      if (media) this.m.FPDFPage_SetMediaBox(page, box.left, box.bottom, box.right, box.top);
     });
   }
 
@@ -416,4 +522,34 @@ export class PdfDocument {
     for (const p of this.retained) this.engine._alloc.free(p);
     this.retained.length = 0;
   }
+}
+
+/** ページ座標（y上向き）→ 元ページの表示座標（/Rotate を反映、左上原点・下向き +y） */
+function userToDisplay(info: PageInfo): (x: number, y: number) => [number, number] {
+  const { left, bottom, right, top } = info.mediaBox;
+  const w = right - left;
+  const h = top - bottom;
+  const quarter = info.rotation === 90 || info.rotation === 270;
+  const H = quarter ? w : h;
+  return (x, y) => {
+    const X = x - left;
+    const Y = y - bottom;
+    let dx: number;
+    let dy: number;
+    switch (info.rotation) {
+      case 0:
+        [dx, dy] = [X, Y];
+        break;
+      case 90:
+        [dx, dy] = [Y, w - X];
+        break;
+      case 180:
+        [dx, dy] = [w - X, h - Y];
+        break;
+      case 270:
+        [dx, dy] = [h - Y, X];
+        break;
+    }
+    return [dx, H - dy];
+  };
 }

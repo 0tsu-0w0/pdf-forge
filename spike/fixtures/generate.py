@@ -31,6 +31,14 @@ def jp_document(path: str, pages: int) -> None:
     c.setTitle("技術検証用 日本語PDF")
     w, h = A4
     for i in range(1, pages + 1):
+        # しおり：25ページごとに章、第1章には節も
+        # （reportlab は行き先の名前でしおりを区別するので、章と節で別の名前にする）
+        if i % 25 == 1:
+            c.bookmarkPage(f"c{i}")
+            c.addOutlineEntry(f"第{i // 25 + 1}章", f"c{i}", level=0)
+        if i in (1, 10):
+            c.bookmarkPage(f"s{i}")
+            c.addOutlineEntry(f"1.{1 if i == 1 else 2} 節", f"s{i}", level=1)
         c.setFont("NotoSansJP", 20)
         c.drawString(50, h - 60, f"第{i}ページ　日本語の見出し")
         c.setFont("NotoSansJP", 10.5)

@@ -4,8 +4,11 @@
 import { decorationImages } from "./decorations";
 import {
   addRotation,
+  contentToDisplay,
+  displayToContent,
   mapPointBetweenGeometries,
   pageGeometry,
+  rotateMargins,
   rotatePoint,
   ZERO_MARGINS,
 } from "./geometry";
@@ -15,6 +18,7 @@ import type {
   AlignValue,
   DocumentState,
   ImageOverlay,
+  Margins,
   Overlay,
   PageRef,
   ResizeSpec,
@@ -78,6 +82,16 @@ export function insertPages(state: DocumentState, at: number, pages: PageRef[]):
   return { ...state, pages: [...state.pages.slice(0, i), ...pages, ...state.pages.slice(i)] };
 }
 
+/** ids のページを newPages で置き換える（最初の対象ページの位置に入れる）。対象がなければそのまま */
+export function replacePages(state: DocumentState, ids: Iterable<string>, newPages: PageRef[]): DocumentState {
+  const set = new Set(ids);
+  const first = state.pages.findIndex((p) => set.has(p.id));
+  if (first < 0) return state;
+  const kept = state.pages.filter((p) => !set.has(p.id));
+  const at = state.pages.slice(0, first).filter((p) => !set.has(p.id)).length;
+  return { ...state, pages: [...kept.slice(0, at), ...newPages, ...kept.slice(at)] };
+}
+
 export function deletePages(state: DocumentState, ids: Iterable<string>): DocumentState {
   const set = new Set(ids);
   return { ...state, pages: state.pages.filter((p) => !set.has(p.id)) };
@@ -114,7 +128,7 @@ export function rotatePages(state: DocumentState, ids: Iterable<string>, delta: 
         ...p.resize,
         width: swap ? p.resize.height : p.resize.width,
         height: swap ? p.resize.width : p.resize.height,
-        margins: rotateMargins(p.resize, delta),
+        margins: rotateMargins(p.resize.margins, delta),
         ...(p.resize.align && { align: rotateAlign(p.resize.align, delta) }),
       };
     }
@@ -124,20 +138,6 @@ export function rotatePages(state: DocumentState, ids: Iterable<string>, delta: 
     });
     return next;
   });
-}
-
-function rotateMargins(r: ResizeSpec, delta: Rotation) {
-  const { top, right, bottom, left } = r.margins;
-  switch (delta) {
-    case 90:
-      return { top: left, right: top, bottom: right, left: bottom };
-    case 180:
-      return { top: bottom, right: left, bottom: top, left: right };
-    case 270:
-      return { top: right, right: bottom, bottom: left, left: top };
-    default:
-      return { ...r.margins };
-  }
 }
 
 /** 寄せ方も用紙と一緒に回す（例：右回転で「左上」は「右上」になる） */
@@ -156,6 +156,38 @@ function rotateAlign(a: Align, delta: Rotation): Align {
 }
 
 /** ページ全体への付加（ページ番号・ヘッダー／フッター・透かし）を変える。undefined で外す */
+/**
+ * 切り抜きを設定する（null で外す）。crop は元ページの向きの量。
+ * 書き込みは中身の同じ場所に残るように動かす（サイズ変更済みのページでは配置が変わるため）。
+ */
+export function cropPages(state: DocumentState, ids: Iterable<string>, crop: Margins | null): DocumentState {
+  return mapPages(state, ids, (p) => {
+    const c = crop && clampCrop(crop, p.content.size);
+    const next: PageRef = { ...p, crop: c && (c.top || c.right || c.bottom || c.left) ? c : null };
+    next.overlays = p.overlays.map((o) => {
+      const [u, v] = displayToContent(p, o.x + o.width / 2, o.y + o.height / 2);
+      const [cx, cy] = contentToDisplay(next, u, v);
+      return { ...o, x: cx - o.width / 2, y: cy - o.height / 2 };
+    });
+    return next;
+  });
+}
+
+/** 削りすぎ（残りが 1pt 未満）にならないようにする */
+function clampCrop(c: Margins, size: Size): Margins {
+  const fit = (a: number, b: number, total: number): [number, number] => {
+    a = Math.max(0, a);
+    b = Math.max(0, b);
+    const over = a + b - (total - 1);
+    if (over <= 0) return [a, b];
+    const k = (total - 1) / (a + b);
+    return [a * k, b * k];
+  };
+  const [left, right] = fit(c.left, c.right, size.width);
+  const [top, bottom] = fit(c.top, c.bottom, size.height);
+  return { top, right, bottom, left };
+}
+
 export function setDecoration<K extends keyof Decorations>(state: DocumentState, key: K, spec: Decorations[K] | undefined): DocumentState {
   const decorations = { ...state.decorations };
   if (spec === undefined) delete decorations[key];

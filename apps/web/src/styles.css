@@ -105,6 +105,7 @@ input[aria-invalid="true"] {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  position: relative;
 }
 
 /* ---- ツールバー ---- */
@@ -264,6 +265,9 @@ input[aria-invalid="true"] {
 .page-content {
   position: absolute;
   overflow: hidden;
+}
+.page-full {
+  position: absolute;
 }
 .page-rotor {
   position: absolute;
@@ -822,4 +826,194 @@ button.big small {
 
 .field.indent {
   margin: 4px 0 8px 24px;
+}
+
+/* 切り抜き */
+.crop-layout {
+  display: grid;
+  grid-template-columns: 380px 1fr;
+  gap: 16px;
+}
+.crop-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.crop-stage {
+  position: relative;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.crop-stage .page-frame {
+  pointer-events: none;
+}
+.crop-rect {
+  position: absolute;
+  cursor: move;
+  border: 2px solid var(--select);
+}
+/* 削る部分を暗くする */
+.crop-shade {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.crop-shade > div {
+  position: absolute;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+}
+.crop-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: #fff;
+  border: 2px solid var(--select);
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+}
+.crop-n { left: 50%; top: 0; cursor: ns-resize; }
+.crop-s { left: 50%; top: 100%; cursor: ns-resize; }
+.crop-e { left: 100%; top: 50%; cursor: ew-resize; }
+.crop-w { left: 0; top: 50%; cursor: ew-resize; }
+.crop-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.crop-sw { left: 0; top: 100%; cursor: nesw-resize; }
+.crop-nw { left: 0; top: 0; cursor: nwse-resize; }
+.crop-se { left: 100%; top: 100%; cursor: nwse-resize; }
+
+.warn-text {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* 検索 */
+.search-bar {
+  position: absolute;
+  top: 8px;
+  right: 24px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.search-bar input[type="search"] {
+  width: 220px;
+}
+.search-bar button {
+  min-width: 28px;
+  padding: 4px 6px;
+}
+.search-status {
+  min-width: 84px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+}
+.search-case {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.search-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.search-hit {
+  position: absolute;
+  background: rgba(255, 200, 0, 0.35);
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+}
+.search-hit.is-current {
+  background: rgba(255, 120, 0, 0.5);
+  outline: 2px solid rgb(234, 88, 12);
+}
+
+.tool-btn.is-compact {
+  min-width: 32px;
+  justify-content: center;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+/* サイドバーのタブ・しおり */
+.sidebar-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+.sidebar-tabs button {
+  flex: 1;
+  border: none;
+  border-radius: 0;
+  background: none;
+  padding: 8px 0;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.sidebar-tabs button[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.outline,
+.outline ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.outline-row {
+  display: flex;
+  align-items: center;
+  border-radius: 4px;
+  margin: 0 4px;
+}
+.outline-row.is-current {
+  background: var(--select-weak);
+}
+.outline-toggle {
+  width: 18px;
+  flex: none;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.outline-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  border: none;
+  background: none;
+  padding: 5px 4px;
+  text-align: left;
+  font-size: 13px;
+}
+.outline-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.outline-title small {
+  color: var(--muted);
+  flex: none;
+}
+.outline-title:hover {
+  text-decoration: underline;
+}
+.outline-empty {
+  padding: 12px;
 }

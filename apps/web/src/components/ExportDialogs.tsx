@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { formatPageRange, pageGeometry, rangeIndices, splitParts, type SplitSpec } from "@pdf-forge/core";
+import { formatPageRange, outlineSplitStarts, pageGeometry, rangeIndices, splitParts } from "@pdf-forge/core";
 import { exportImages, splitDocumentToFiles } from "../state/actions";
 import { getDoc, useEditor } from "../state/store";
 import { Modal } from "./Dialogs";
+import { useDocumentOutline } from "./OutlinePanel";
 
 const close = () => useEditor.setState({ dialog: null });
 
@@ -91,13 +92,18 @@ export function ExportImagesDialog() {
 
 export function SplitDialog() {
   const pageCount = getDoc().pages.length;
-  const [mode, setMode] = useState<SplitSpec["mode"]>("every");
+  const outline = useDocumentOutline();
+  const bookmarkStarts = outlineSplitStarts(outline);
+  const [mode, setMode] = useState<"every" | "at" | "bookmark">("every");
   const [n, setN] = useState(Math.max(1, Math.min(10, Math.ceil(pageCount / 2))));
   const [at, setAt] = useState("");
   let parts: number[][] = [];
   let error: string | null = null;
   try {
-    parts = splitParts(pageCount, mode === "every" ? { mode, n } : { mode, at });
+    parts = splitParts(
+      pageCount,
+      mode === "every" ? { mode, n } : mode === "at" ? { mode, at } : { mode: "at", at: bookmarkStarts.map((i) => i + 1).join(",") },
+    );
   } catch (e) {
     error = mode === "at" && !at.trim() ? null : (e as Error).message;
   }
@@ -142,6 +148,16 @@ export function SplitDialog() {
             <input data-testid="split-at" value={at} placeholder="例: 5, 12" onChange={(e) => setAt(e.target.value)} />
           </label>
         )}
+        <label title={outline.length ? undefined : "この文書にはしおりがありません"}>
+          <input
+            type="radio"
+            data-testid="split-mode-bookmark"
+            checked={mode === "bookmark"}
+            disabled={!bookmarkStarts.length}
+            onChange={() => setMode("bookmark")}
+          />{" "}
+          しおりで分ける（一番上の階層のしおりごと）
+        </label>
       </fieldset>
       {error && <p className="error-text small">{error}</p>}
       {ok && (

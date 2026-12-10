@@ -10,12 +10,15 @@ type Row = FileItem & { range: string };
 type Position = "start" | "end" | "after";
 
 export function FilesDialog({ req, resolve }: { req: FilesRequest; resolve: (r: FilesResult | null) => void }) {
-  const [rows, setRows] = useState<Row[]>(() => req.items.map((i) => ({ ...i, range: "" })));
+  const [rows, setRows] = useState<Row[]>(() =>
+    req.items.map((i) => ({ ...i, range: req.items.length === 1 && i.kind === "pdf" ? (req.defaultRange ?? "") : "" })),
+  );
   const [position, setPosition] = useState<Position>(
     req.defaultAt === 0 ? "start" : req.defaultAt >= req.docPages ? "end" : "after",
   );
   const [afterPage, setAfterPage] = useState(String(req.defaultAt));
   const insert = req.mode === "insert";
+  const replace = req.mode === "replace" ? req.replace : undefined;
 
   // 各ファイルの使うページ（空欄なら全ページ）
   const parsed = rows.map((r) => {
@@ -53,7 +56,7 @@ export function FilesDialog({ req, resolve }: { req: FilesRequest; resolve: (r: 
   return (
     <Modal
       wide
-      title={insert ? "挿入するファイル" : "結合するファイル"}
+      title={replace ? "置き換えるページ" : insert ? "挿入するファイル" : "結合するファイル"}
       onClose={() => resolve(null)}
       footer={
         <>
@@ -61,13 +64,19 @@ export function FilesDialog({ req, resolve }: { req: FilesRequest; resolve: (r: 
           <span className="spacer" />
           <button onClick={() => resolve(null)}>キャンセル</button>
           <button className="primary" onClick={ok} disabled={hasError || !rows.length || !total} data-testid="files-ok">
-            {insert ? "挿入" : "結合して開く"}
+            {replace ? "置き換える" : insert ? "挿入" : "結合して開く"}
           </button>
         </>
       }
     >
+      {replace && (
+        <p className="hint" data-testid="replace-summary">
+          今の文書の {replace.label} ページ目（{replace.count}ページ）を、ここで選んだ {total}ページと入れ替えます。
+          {total !== replace.count && <strong className="warn-text">（ページ数が変わります）</strong>}
+        </p>
+      )}
       <p className="hint">
-        {insert ? "上から順に挿入します。" : "上から順につなげます。"}
+        {insert ? "上から順に挿入します。" : replace ? "上から順に入れます。" : "上から順につなげます。"}
         ページ範囲を空欄にすると全ページを使います（例：<code>1-3, 8-</code>）。
       </p>
       <ol className="files-list" aria-label="ファイル">

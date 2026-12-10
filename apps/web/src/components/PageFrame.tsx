@@ -5,11 +5,12 @@
  * - 画面外のページは描かない（IntersectionObserver）
  */
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { pageGeometry, type PageRef } from "@pdf-forge/core";
+import { cropInDisplay, pageGeometry, rotateSize, type PageRef } from "@pdf-forge/core";
 import { renderPage } from "../lib/pdf-client";
 import { imageUrl } from "../lib/image-urls";
 import { decorationItems, TEXT_FONT_FAMILY, TEXT_LINE_HEIGHT } from "@pdf-forge/core";
 import { decorationContext, useEditor } from "../state/store";
+import { pageHits, useSearch } from "../state/search";
 
 function useNearViewport<T extends Element>(rootMargin = "600px") {
   const ref = useRef<T>(null);
@@ -68,17 +69,24 @@ export interface PageFrameProps {
   renderOverlays?: (page: PageRef, pxPerPt: number) => ReactNode;
   onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
   dataPageId?: string;
+  /** 検索のハイライトを出す（本文表示） */
+  showSearch?: boolean;
 }
 
-export const PageFrame = memo(function PageFrame({ page, pxPerPt: k, className, renderOverlays, onPointerDown, dataPageId }: PageFrameProps) {
+export const PageFrame = memo(function PageFrame({ page, pxPerPt: k, className, renderOverlays, onPointerDown, dataPageId, showSearch }: PageFrameProps) {
   const [ref, near] = useNearViewport<HTMLDivElement>();
   const g = pageGeometry(page);
   const boxW = g.content.width * g.scaleX * k;
   const boxH = g.content.height * g.scaleY * k;
+  // 切り抜き前の中身全体（表示の向き）。box からはみ出した部分は隠れる
+  const full = rotateSize(page.content.size, page.rotation);
+  const fullW = full.width * g.scaleX * k;
+  const fullH = full.height * g.scaleY * k;
+  const dc = cropInDisplay(page);
   const quarter = page.rotation === 90 || page.rotation === 270;
-  // 元の向きの canvas の大きさ（回転後に box にぴったり合う）
-  const natW = quarter ? boxH : boxW;
-  const natH = quarter ? boxW : boxH;
+  // 元の向きの canvas の大きさ（回転後に中身全体にぴったり合う）
+  const natW = quarter ? fullH : fullW;
+  const natH = quarter ? fullW : fullH;
 
   return (
     <div
@@ -90,25 +98,56 @@ export const PageFrame = memo(function PageFrame({ page, pxPerPt: k, className, 
     >
       {page.content.kind === "pdf" && near && (
         <div className="page-content" style={{ left: g.offsetX * k, top: g.offsetY * k, width: boxW, height: boxH }}>
-          <div
-            className="page-rotor"
-            style={{ width: natW, height: natH, transform: `translate(-50%, -50%) rotate(${page.rotation}deg)` }}
-          >
-            <SourceCanvas
-              sourceId={page.content.sourceId}
-              index={page.content.index}
-              cssWidth={natW}
-              cssHeight={natH}
-              ptWidth={page.content.size.width}
-            />
+          <div className="page-full" style={{ left: -dc.left * g.scaleX * k, top: -dc.top * g.scaleY * k, width: fullW, height: fullH }}>
+            <div
+              className="page-rotor"
+              style={{ width: natW, height: natH, transform: `translate(-50%, -50%) rotate(${page.rotation}deg)` }}
+            >
+              <SourceCanvas
+                sourceId={page.content.sourceId}
+                index={page.content.index}
+                cssWidth={natW}
+                cssHeight={natH}
+                ptWidth={page.content.size.width}
+              />
+            </div>
           </div>
         </div>
       )}
       {near && (renderOverlays ? renderOverlays(page, k) : <StaticOverlays page={page} pxPerPt={k} />)}
       {near && <DecorationLayer pageId={page.id} />}
+      {near && showSearch && <SearchLayer page={page} pxPerPt={k} />}
     </div>
   );
 });
+
+/** 検索で見つかった箇所。今の箇所は色を変え、画面の中ほどに来るようにスクロールする */
+function SearchLayer({ page, pxPerPt: k }: { page: PageRef; pxPerPt: number }) {
+  const results = useSearch((s) => s.results);
+  const searched = useSearch((s) => s.searched);
+  const matchCase = useSearch((s) => s.matchCase);
+  const current = useSearch((s) => (s.current?.pageId === page.id ? s.current.n : -1));
+  const currentRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (current >= 0) currentRef.current?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [current, results]);
+  const hits = pageHits(page, { results, searched, matchCase });
+  if (!hits.length) return null;
+  return (
+    <div className="search-layer" aria-hidden>
+      {hits.flatMap((rects, n) =>
+        rects.map((r, j) => (
+          <div
+            key={`${n}-${j}`}
+            ref={n === current && j === 0 ? currentRef : undefined}
+            className={`search-hit ${n === current ? "is-current" : ""}`}
+            style={{ left: r.x * k - 1, top: r.y * k - 1, width: r.width * k + 2, height: r.height * k + 2 }}
+          />
+        )),
+      )}
+    </div>
+  );
+}
 
 /**
  * ページ番号・ヘッダー／フッター・透かし。書き出しと同じ decorationItems で配置する。

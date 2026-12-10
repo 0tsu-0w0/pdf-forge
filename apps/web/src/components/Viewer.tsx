@@ -98,6 +98,7 @@ export function Viewer() {
             onPointerDown={onPagePointerDown(p.id)}
             renderOverlays={(page, kk) => <EditableOverlays page={page} pxPerPt={kk} />}
             className="viewer-frame"
+            showSearch
           />
           <div className="viewer-page-number">
             {i + 1} / {doc.pages.length}
