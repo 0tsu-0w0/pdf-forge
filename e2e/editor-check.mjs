@@ -277,6 +277,7 @@ try {
   await shot("5b-decorated");
 
   // 文書の設定（タイトルとパスワード、印刷を禁止）
+  await page.getByTestId("protect-menu").click();
   await page.getByTestId("doc-props").click();
   await page.getByTestId("docprops-title").fill("E2E テスト文書");
   await page.getByTestId("docprops-protect").check();
@@ -619,6 +620,55 @@ try {
   check(sWidgets.check1?.fieldType === "Btn" && sWidgets.check1.fieldValue === "Yes", `チェックボックスがチェックされている（${sWidgets.check1?.fieldValue}）`);
   check(sWidgets.size?.fieldType === "Ch" && sWidgets.size.fieldValue?.[0] === "M" && sWidgets.size.options?.length === 3, `ドロップダウンの選択肢と値（${JSON.stringify(sWidgets.size?.fieldValue)}）`);
   await sDoc.cleanup();
+
+  // 墨消し：検索して範囲を付ける・ドラッグで範囲を付ける・× で外す・適用する
+  const lineCount = async (bytes, n) => {
+    const d = await pdfjs.getDocument({ data: bytes }).promise;
+    const text = (await (await d.getPage(n)).getTextContent()).items.map((i) => i.str).join("");
+    await d.cleanup();
+    return text;
+  };
+  await page.getByTestId("protect-menu").click();
+  await page.getByTestId("menu-redact-search").click();
+  await page.getByTestId("redact-search-input").fill("1ページ目 の 3 行目");
+  await page.getByTestId("redact-search-ok").click();
+  await page.getByTestId("redact-mark").first().waitFor();
+  check((await page.getByTestId("redact-mark").count()) === 1, "検索した箇所に墨消しの範囲を付ける");
+  await page.getByTestId("protect-menu").click();
+  await page.getByTestId("menu-redact-area").click();
+  const rBox = await sFrame.boundingBox();
+  const dragArea = async () => {
+    await page.mouse.move(rBox.x + rBox.width * 0.1, rBox.y + rBox.height * 0.6);
+    await page.mouse.down();
+    await page.mouse.move(rBox.x + rBox.width * 0.9, rBox.y + rBox.height * 0.7, { steps: 5 });
+    await page.mouse.up();
+  };
+  await dragArea();
+  check((await page.getByTestId("redact-mark").count()) === 2, "ドラッグした範囲に墨消しの範囲を付ける");
+  await page.locator(".redact-mark-remove").last().click();
+  check((await page.getByTestId("redact-mark").count()) === 1, "× で範囲を外す");
+  await dragArea();
+  await page.keyboard.press("Escape");
+  await shot("12-redaction-marks");
+  await page.getByTestId("protect-menu").click();
+  await page.getByTestId("menu-redact-apply").click();
+  await page.locator(".modal").getByRole("button", { name: "適用", exact: true }).click();
+  await page.getByText(/か所を墨消ししました/).waitFor();
+  check((await page.getByTestId("redact-mark").count()) === 0, "墨消しを適用すると範囲の印が消える");
+  await shot("12b-redacted");
+  const [rDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("save").click()]);
+  const rText = await lineCount(new Uint8Array(readFileSync(await rDl.path())), 1);
+  const lines = (rText.match(/行目/g) ?? []).length;
+  check(!rText.includes("の 3 行目") && rText.includes("の 2 行目") && lines <= 17, `保存した PDF から墨消しした文字がなくなる（残り ${lines} 行）`);
+
+  // 情報を削除して保存（元の文書情報が残らない）
+  await page.getByTestId("protect-menu").click();
+  await page.getByTestId("menu-sanitize").click();
+  const [zDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("sanitize-ok").click()]);
+  const zDoc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(await zDl.path())) }).promise;
+  const zInfo = (await zDoc.getMetadata()).info;
+  check(!zInfo.Title && !zInfo.Author && !/ReportLab/i.test(zInfo.Producer ?? "") && zDoc.numPages === 3, `情報を削除して保存する（Producer: ${zInfo.Producer ?? "なし"}）`);
+  await zDoc.cleanup();
 
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {
