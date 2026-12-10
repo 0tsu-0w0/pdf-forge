@@ -8,7 +8,7 @@
  */
 import * as Comlink from "comlink";
 import { zipSync } from "fflate";
-import { decorationChars, type DecorationContext, type DocumentMetadata, type DocumentState, type FormWidget, type ImageInfo, type OutlineItem, type SourceInfo } from "@pdf-forge/core";
+import { inkRatio, decorationChars, type DecorationContext, type DocumentMetadata, type DocumentState, type FormWidget, type ImageInfo, type OutlineItem, type SourceInfo } from "@pdf-forge/core";
 import {
   applyDocInfo,
   compressPdf,
@@ -218,11 +218,37 @@ const api = {
     }
   },
 
+  /** 元ファイルのページのインクの割合（白紙ページの判定用）。小さく描いて数える。読めなければ 1（白紙でない） */
+  async inkRatios(items: { sourceId: string; index: number }[], onProgress?: Progress): Promise<number[]> {
+    const out: number[] = [];
+    try {
+      for (const [k, { sourceId, index }] of items.entries()) {
+        const src = sources.get(sourceId);
+        let r = 1;
+        if (src) {
+          try {
+            const size = src.doc.pageSize(index);
+            const { width, height, rgba } = src.doc.render(index, 400 / Math.max(size.width, size.height));
+            r = inkRatio(rgba, width, height);
+          } catch {
+            // 描けないページは白紙とみなさない
+          }
+        }
+        out.push(r);
+        if (k % 10 === 9) void onProgress?.(k + 1, items.length);
+      }
+      return out;
+    } finally {
+      releaseProxy(onProgress);
+    }
+  },
+
   /** 元ファイルのページを描く（元の向き）。scale は pt あたりの画素数 */
   async render(sourceId: string, index: number, scale: number): Promise<ImageBitmap> {
     const src = sources.get(sourceId);
     if (!src) throw new Error("元ファイルが閉じられています");
-    const { width, height, rgba } = src.doc.render(index, scale);
+    // 地は透明にする（背景を敷いたとき、画面で下に見えるように。ページの白は画面側で塗る）
+    const { width, height, rgba } = src.doc.render(index, scale, { transparent: true });
     const img = new ImageData(new Uint8ClampedArray(rgba.buffer as ArrayBuffer), width, height);
     const bitmap = await createImageBitmap(img);
     return Comlink.transfer(bitmap, [bitmap]);

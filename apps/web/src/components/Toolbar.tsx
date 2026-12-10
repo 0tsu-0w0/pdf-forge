@@ -15,7 +15,7 @@ import {
   shiftSelected,
 } from "../state/actions";
 import { openSearch } from "../state/search";
-import { isAnnotTool, redo, undo, useCanRedo, useCanUndo, useDoc, useEditor, type AnnotTool } from "../state/store";
+import { isAnnotTool, redo, requestScroll, setViewOptions, undo, useCanRedo, useCanUndo, useDoc, useEditor, type AnnotTool, type ViewMode } from "../state/store";
 import { flattenAllAnnotations, setTool, showAnnotationList } from "../state/annotations";
 import { useRecent } from "../state/recent";
 import { PX_PER_PT_AT_100, zoomStep } from "./Viewer";
@@ -247,7 +247,22 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
 
   const decorations = doc.decorations ?? {};
   const recent = useRecent((s) => s.entries);
-  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature" | "compress") => useEditor.setState({ dialog: { kind } });
+  const viewMode = useEditor((s) => s.viewMode);
+  const dark = useEditor((s) => s.dark);
+  const showPages = (mode: ViewMode) => {
+    setViewOptions({ viewMode: mode });
+    // 見開きは2ページが横に入る倍率まで縮める
+    const el = document.querySelector(".viewer");
+    if ((mode === "spread" || mode === "spread-cover") && el && doc.pages.length) {
+      const widest = Math.max(...doc.pages.slice(0, 10).map((p) => pageGeometry(p).size.width));
+      const fit = (el.clientWidth - 64 - 12) / (2 * widest * PX_PER_PT_AT_100);
+      if (zoom > fit) useEditor.setState({ zoom: Math.max(0.1, fit) });
+    }
+    if (view === "grid") setView("pages");
+    const id = useEditor.getState().activePageId;
+    if (id) requestScroll(id);
+  };
+  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature" | "compress" | "background") => useEditor.setState({ dialog: { kind } });
   const target = selCount > 1 ? `${selCount}ページ` : "ページ";
 
   return (
@@ -303,6 +318,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
             { label: "ページ番号…", onClick: () => openDialog("pageNumbers"), checked: !!decorations.pageNumbers, testId: "menu-page-numbers" },
             { label: "ヘッダーとフッター…", onClick: () => openDialog("headerFooter"), checked: !!decorations.headerFooter, testId: "menu-header-footer" },
             { label: "透かし…", onClick: () => openDialog("watermark"), checked: !!decorations.watermark, testId: "menu-watermark" },
+            { label: "背景…", onClick: () => openDialog("background"), checked: !!decorations.background, testId: "menu-background" },
           ]}
         />
         <Menu
@@ -355,7 +371,19 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
       <div className="toolbar-spacer" />
       <Group label="表示">
         <Btn label="検索" icon={icons.search} onClick={openSearch} disabled={!hasDoc || view === "grid"} shortcut="Ctrl+F" testId="search" compact />
-        <Btn label={view === "grid" ? "本文表示" : "ページ整理"} icon={view === "grid" ? icons.pages : icons.grid} onClick={() => setView(view === "grid" ? "pages" : "grid")} disabled={!hasDoc} testId="toggle-view" />
+        <Menu
+          label="表示"
+          icon={view === "grid" ? icons.grid : icons.pages}
+          testId="view-menu"
+          items={[
+            { label: "連続して表示", onClick: () => showPages("continuous"), checked: view === "pages" && viewMode === "continuous", disabled: !hasDoc, testId: "view-continuous" },
+            { label: "単ページ", onClick: () => showPages("single"), checked: view === "pages" && viewMode === "single", disabled: !hasDoc, testId: "view-single" },
+            { label: "見開き", onClick: () => showPages("spread"), checked: view === "pages" && viewMode === "spread", disabled: !hasDoc, testId: "view-spread" },
+            { label: "見開き（表紙は1ページ）", onClick: () => showPages("spread-cover"), checked: view === "pages" && viewMode === "spread-cover", disabled: !hasDoc, testId: "view-spread-cover" },
+            { label: "ページ整理（G）", onClick: () => setView(view === "grid" ? "pages" : "grid"), checked: view === "grid", disabled: !hasDoc, testId: "toggle-view" },
+            { label: "ダークモード", onClick: () => setViewOptions({ dark: !dark }), checked: dark, testId: "view-dark" },
+          ]}
+        />
         <Btn label="縮小" icon={icons.zoomOut} onClick={() => useEditor.setState({ zoom: zoomStep(zoom, -1) })} disabled={!hasDoc} shortcut="Ctrl+-" compact />
         <span className="zoom-value" aria-live="polite">
           {Math.round(zoom * 100)}%

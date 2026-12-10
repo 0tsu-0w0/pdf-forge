@@ -21,6 +21,7 @@ import {
   pageGeometry,
   decorationChars,
   decorationItems,
+  backgroundItems,
   documentOutline,
   remapOutline,
   formatDate,
@@ -179,6 +180,8 @@ export async function exportDocument(
         out.insertBlankPage(i, g.size);
       }
 
+      const under = backgroundItems(state, i);
+      if (under.length) placeDecorations(out, i, under, g.size.height, userFromDisplay, images, font, true);
       if (page.overlays.length) placeOverlays(out, i, page, g.size.height, userFromDisplay, images, font);
       if (page.annotations?.length) placeAnnotations(out, i, page, chain(contentToDisplayMatrix(page), [1, 0, 0, -1, 0, g.size.height], userFromDisplay));
       const items = decorationItems(state, i, ctx);
@@ -186,7 +189,12 @@ export async function exportDocument(
     }
 
     await checkpoint(pageCount, true);
-    if (options.outline !== false && !inPlace) {
+    if (inPlace && state.outline) {
+      // しおりを編集していれば、元ファイルのしおりを置き換える
+      out.clearOutline();
+      const outline = documentOutline(state, new Map());
+      if (outline.length) out.addOutline(outline);
+    } else if (options.outline !== false && !inPlace) {
       // 元ファイルのしおりを、残ったページに付け替えて引き継ぐ
       const outlines = new Map<string, OutlineItem[]>();
       for (const p of state.pages) {
@@ -305,9 +313,19 @@ function placeDecorations(
   userFromDisplay: Matrix,
   images: ReadonlyMap<string, ExportImage>,
   font: number | null,
+  under = false,
 ) {
-  out.editPage(index, (e) => {
+  out.editPage(
+    index,
+    (e) => {
     for (const it of items) {
+      if (it.kind === "rect") {
+        const m = chain(translate(it.x - it.width / 2, pageHeight - it.y - it.height / 2), userFromDisplay);
+        const pt = (x: number, y: number) => apply(m, x, y);
+        const [a, b, c, d] = [pt(0, 0), pt(it.width, 0), pt(it.width, it.height), pt(0, it.height)];
+        e.addPath({ segs: [["M", ...a], ["L", ...b], ["L", ...c], ["L", ...d], ["Z"]], fill: parseHexColor(it.color), opacity: it.opacity });
+        continue;
+      }
       // (x, y) を中心に回す。表示座標は y 下向きなので、y 上向きに直してから回す
       const place = chain(rotate(it.angle), translate(it.x, pageHeight - it.y), userFromDisplay);
       if (it.kind === "text") {
@@ -320,7 +338,9 @@ function placeDecorations(
         e.addImage(img.bytes, img.kind, chain(scale(it.width, it.height), translate(-it.width / 2, -it.height / 2), place), it.opacity);
       }
     }
-  });
+    },
+    { under },
+  );
 }
 
 function placeOverlays(

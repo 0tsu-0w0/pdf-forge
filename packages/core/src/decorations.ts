@@ -47,7 +47,16 @@ export interface WatermarkSpec {
   range: string;
 }
 
+/** 背景：ページの内容の下に敷く色または画像 */
+export interface BackgroundSpec {
+  content: { kind: "color"; color: string } | { kind: "image"; imageId: string; width: number; height: number; fit: "stretch" | "fit" | "cover" };
+  /** 0〜1 */
+  opacity: number;
+  range: string;
+}
+
 export interface Decorations {
+  background?: BackgroundSpec;
   pageNumbers?: PageNumberSpec;
   headerFooter?: HeaderFooterSpec;
   watermark?: WatermarkSpec;
@@ -72,7 +81,17 @@ export type DecorationItem =
       color: string;
       opacity: number;
     }
-  | { kind: "image"; imageId: string; x: number; y: number; width: number; height: number; angle: number; opacity: number };
+  | {
+      kind: "image";
+      imageId: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      angle: number;
+      opacity: number;
+    }
+  | { kind: "rect"; x: number; y: number; width: number; height: number; color: string; opacity: number };
 
 export interface DecorationContext {
   /** 例「2026/12/09」 */
@@ -191,6 +210,27 @@ export function decorationItems(state: DocumentState, index: number, ctx: Decora
   return items;
 }
 
+/**
+ * ページ index に敷く背景（ページの内容より下に描く）。座標は decorationItems と同じ（(x, y) は中心）。
+ */
+export function backgroundItems(state: DocumentState, index: number): DecorationItem[] {
+  const b = state.decorations?.background;
+  const page = state.pages[index];
+  if (!b || !page || !rangeIndices(b.range, state.pages.length).includes(index)) return [];
+  const { width, height } = pageGeometry(page).size;
+  if (b.content.kind === "color") return [{ kind: "rect", x: width / 2, y: height / 2, width, height, color: b.content.color, opacity: b.opacity }];
+  const c = b.content;
+  let w = width;
+  let h = height;
+  if (c.fit !== "stretch" && c.width > 0 && c.height > 0) {
+    const s = c.fit === "fit" ? Math.min(width / c.width, height / c.height) : Math.max(width / c.width, height / c.height);
+    w = c.width * s;
+    h = c.height * s;
+  }
+  // 「全体を覆う」でページの外にはみ出す分は、ページの範囲外なので見えない
+  return [{ kind: "image", imageId: c.imageId, x: width / 2, y: height / 2, width: w, height: h, angle: 0, opacity: b.opacity }];
+}
+
 /** 文書全体で付加に使う文字（フォントのサブセット化用） */
 export function decorationChars(state: DocumentState, ctx: DecorationContext): string {
   let chars = "";
@@ -203,5 +243,6 @@ export function decorationChars(state: DocumentState, ctx: DecorationContext): s
 /** 付加で使っている画像 */
 export function decorationImages(state: DocumentState): string[] {
   const w = state.decorations?.watermark;
-  return w?.content.kind === "image" ? [w.content.imageId] : [];
+  const b = state.decorations?.background;
+  return [...(w?.content.kind === "image" ? [w.content.imageId] : []), ...(b?.content.kind === "image" ? [b.content.imageId] : [])];
 }

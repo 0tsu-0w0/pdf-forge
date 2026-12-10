@@ -8,3 +8,4 @@ export * from "./decorations";
 export * from "./outline";
 export * from "./annotations";
 export * from "./forms";
+export * from "./blank";

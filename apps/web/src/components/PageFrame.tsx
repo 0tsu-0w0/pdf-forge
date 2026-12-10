@@ -8,7 +8,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { cropInDisplay, pageGeometry, rotateSize, type PageRef } from "@pdf-forge/core";
 import { renderPage } from "../lib/pdf-client";
 import { imageUrl } from "../lib/image-urls";
-import { decorationItems, TEXT_FONT_FAMILY, TEXT_LINE_HEIGHT } from "@pdf-forge/core";
+import { backgroundItems, decorationItems, TEXT_FONT_FAMILY, TEXT_LINE_HEIGHT, type DecorationItem } from "@pdf-forge/core";
 import { decorationContext, useEditor } from "../state/store";
 import { pageHits, useSearch } from "../state/search";
 import { StaticAnnotations } from "./AnnotationLayer";
@@ -97,6 +97,7 @@ export const PageFrame = memo(function PageFrame({ page, pxPerPt: k, className, 
       onPointerDown={onPointerDown}
       data-page-id={dataPageId}
     >
+      {near && <DecorationLayer pageId={page.id} under />}
       {page.content.kind === "pdf" && near && (
         <div className="page-content" style={{ left: g.offsetX * k, top: g.offsetY * k, width: boxW, height: boxH }}>
           <div className="page-full" style={{ left: -dc.left * g.scaleX * k, top: -dc.top * g.scaleY * k, width: fullW, height: fullH }}>
@@ -162,19 +163,22 @@ function SearchLayer({ page, pxPerPt: k }: { page: PageRef; pxPerPt: number }) {
  * ページ番号・ヘッダー／フッター・透かし。書き出しと同じ decorationItems で配置する。
  * SVG は pt 単位の viewBox で描くので、拡大率に関係なく位置が合う（文字はベースラインで揃う）。
  */
-function DecorationLayer({ pageId }: { pageId: string }) {
+function DecorationLayer({ pageId, under = false }: { pageId: string; under?: boolean }) {
   const doc = useEditor((s) => s.history.present);
   const fileName = useEditor((s) => s.fileName);
   if (!doc.decorations) return null;
   const index = doc.pages.findIndex((p) => p.id === pageId);
   if (index < 0) return null;
-  const items = decorationItems(doc, index, decorationContext(fileName));
+  // under：背景（ページの内容より下）。元ページは透明な地で描くので、下に敷いたものが見える
+  const items: DecorationItem[] = under ? backgroundItems(doc, index) : decorationItems(doc, index, decorationContext(fileName));
   if (!items.length) return null;
   const { width, height } = pageGeometry(doc.pages[index]).size;
   return (
-    <svg className="decoration-layer" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden>
+    <svg className={`decoration-layer ${under ? "is-under" : ""}`} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden data-testid={under ? "background-layer" : undefined}>
       {items.map((it, i) =>
-        it.kind === "text" ? (
+        it.kind === "rect" ? (
+          <rect key={i} x={it.x - it.width / 2} y={it.y - it.height / 2} width={it.width} height={it.height} fill={it.color} fillOpacity={it.opacity} />
+        ) : it.kind === "text" ? (
           <text
             key={i}
             x={it.x}

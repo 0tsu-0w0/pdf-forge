@@ -172,6 +172,11 @@ export function App() {
   const dropping = useFileDrop();
   useShortcuts(setView);
 
+  const dark = useEditor((s) => s.dark);
+  useEffect(() => {
+    document.documentElement.classList.toggle("theme-dark", dark);
+  }, [dark]);
+
   useEffect(() => {
     document.title = `${dirty ? "● " : ""}${fileName ? `${fileName} - ` : ""}pdf-forge`;
   }, [dirty, fileName]);

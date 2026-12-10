@@ -274,13 +274,13 @@ export class PdfDocument {
     });
   }
 
-  /** ページを RGBA ビットマップに描画する（/Rotate を反映した向き） */
-  render(index: number, scale = 1): { width: number; height: number; rgba: Uint8Array } {
+  /** ページを RGBA ビットマップに描画する（/Rotate を反映した向き）。transparent なら地を白で塗らない */
+  render(index: number, scale = 1, { transparent = false }: { transparent?: boolean } = {}): { width: number; height: number; rgba: Uint8Array } {
     return this.withPage(index, (page) => {
       const w = Math.max(1, Math.round(this.m.FPDF_GetPageWidthF(page) * scale));
       const h = Math.max(1, Math.round(this.m.FPDF_GetPageHeightF(page) * scale));
       const bitmap = this.m.FPDFBitmap_Create(w, h, 1);
-      this.m.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xffffffff);
+      this.m.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, transparent ? 0 : 0xffffffff);
       this.m.FPDF_RenderPageBitmap(bitmap, page, 0, 0, w, h, 0, RENDER_FLAGS);
       const buf = this.m.FPDFBitmap_GetBuffer(bitmap);
       const stride = this.m.FPDFBitmap_GetStride(bitmap);
@@ -396,6 +396,11 @@ export class PdfDocument {
       }
       return hits;
     });
+  }
+
+  /** しおりをすべて消す */
+  clearOutline(): void {
+    this.m.EPDFBookmark_Clear(this.ptr);
   }
 
   /** しおりを読む */
@@ -728,9 +733,15 @@ export class PdfDocument {
   }
 
   /** ページに書き込む。fn の中で PageEditor を使う */
-  editPage(index: number, fn: (editor: PageEditor) => void): void {
+  /** ページに書き込む。under なら、置くものをページの今の内容より下（背景）に入れる */
+  editPage(index: number, fn: (editor: PageEditor) => void, { under = false }: { under?: boolean } = {}): void {
     this.withPage(index, (page) => {
       const xobjects: number[] = [];
+      let at = 0;
+      const insert = (obj: number) => {
+        if (under) this.m.FPDFPage_InsertObjectAtIndex(page, obj, at++);
+        else this.m.FPDFPage_InsertObject(page, obj);
+      };
       const editor: PageEditor = {
         addText: (font, text, fontSize, matrix, [r, g, b], opacity = 1) => {
           if (!text) return;
@@ -740,7 +751,7 @@ export class PdfDocument {
           this.engine._alloc.free(wptr);
           this.m.FPDFPageObj_SetFillColor(obj, r, g, b, alpha(opacity));
           this.m.FPDFPageObj_Transform(obj, ...matrix);
-          this.m.FPDFPage_InsertObject(page, obj);
+          insert(obj);
         },
         addImage: (bytes, kind, matrix, opacity = 1) => {
           const obj = this.m.FPDFPageObj_NewImageObj(this.ptr);
@@ -757,7 +768,7 @@ export class PdfDocument {
           // 画像の不透明度は、塗りの不透明度（/ca）として効く
           if (opacity < 1) this.m.FPDFPageObj_SetFillColor(obj, 0, 0, 0, alpha(opacity));
           this.m.FPDFImageObj_SetMatrix(obj, ...matrix);
-          this.m.FPDFPage_InsertObject(page, obj);
+          insert(obj);
         },
         drawPage: (src, srcIndex, matrix) => {
           const xobj = this.m.FPDF_NewXObjectFromPage(this.ptr, src.ptr, srcIndex);
@@ -765,7 +776,7 @@ export class PdfDocument {
           xobjects.push(xobj);
           const form = this.m.FPDF_NewFormObjectFromXObject(xobj);
           this.m.FPDFPageObj_Transform(form, ...matrix);
-          this.m.FPDFPage_InsertObject(page, form);
+          insert(form);
         },
         addPath: (p) => {
           const first = p.segs[0];
@@ -786,7 +797,7 @@ export class PdfDocument {
           }
           if (p.fill) this.m.FPDFPageObj_SetFillColor(obj, ...p.fill, a);
           this.m.FPDFPath_SetDrawMode(obj, p.fill ? 2 : 0, !!p.stroke);
-          this.m.FPDFPage_InsertObject(page, obj);
+          insert(obj);
         },
       };
       fn(editor);

@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  addOutlineNode,
+  backgroundItems,
+  editableOutline,
+  inkRatio,
+  isBlankRatio,
+  moveOutlineNode,
+  removeOutlineNode,
+  type OutlineNode,
+  type BackgroundSpec,
   currentFormValue,
   setFormValue,
   type FormWidget,
@@ -467,5 +476,71 @@ describe("フォーム", () => {
     expect(fields.map((f) => currentFormValue(s, "s", f, fields))).toEqual(["初期", true, "B", "B"]);
     expect(currentFormValue(s, "other", fields[1], fields)).toBe(false);
     expect(s.metadata?.title).toBe("t");
+  });
+});
+
+describe("P2：しおり編集・背景・白紙判定", () => {
+  const n = (id: string, children: OutlineNode[] = []): OutlineNode => ({ id, title: id, pageId: null, children });
+  const shape = (nodes: OutlineNode[]): unknown => nodes.map((x) => (x.children.length ? [x.id, shape(x.children)] : x.id));
+
+  it("しおりの移動・字下げ・字上げ・削除", () => {
+    let t = [n("a"), n("b", [n("b1"), n("b2")]), n("c")];
+    t = moveOutlineNode(t, "c", "up");
+    expect(shape(t)).toEqual(["a", "c", ["b", ["b1", "b2"]]]);
+    t = moveOutlineNode(t, "c", "indent");
+    expect(shape(t)).toEqual([["a", ["c"]], ["b", ["b1", "b2"]]]);
+    t = moveOutlineNode(t, "b2", "outdent");
+    expect(shape(t)).toEqual([["a", ["c"]], ["b", ["b1"]], "b2"]);
+    // 先頭は上へ・字下げできない、一番上の階層は字上げできない
+    expect(shape(moveOutlineNode(t, "a", "up"))).toEqual(shape(t));
+    expect(shape(moveOutlineNode(t, "b1", "indent"))).toEqual(shape(t));
+    expect(shape(moveOutlineNode(t, "a", "outdent"))).toEqual(shape(t));
+    t = addOutlineNode(t, n("x"), "c");
+    expect(shape(t)).toEqual([["a", ["c", "x"]], ["b", ["b1"]], "b2"]);
+    t = removeOutlineNode(t, "b");
+    expect(shape(t)).toEqual([["a", ["c", "x"]], "b2"]);
+  });
+
+  it("編集したしおりはページの id で持ち、消したページのものは外れる", () => {
+    const pages = [blankPage(PAPER_SIZES.A4), blankPage(PAPER_SIZES.A4)];
+    const s = { pages };
+    expect(editableOutline(s, {})).toEqual([]);
+    const outline: OutlineNode[] = [
+      { id: "1", title: "一", pageId: pages[1].id, children: [] },
+      { id: "2", title: "見出し", pageId: null, children: [{ id: "3", title: "消えた", pageId: "nope", children: [] }] },
+    ];
+    expect(documentOutline({ pages, outline }, {})).toEqual([
+      { title: "一", page: 1, children: [] },
+      { title: "見出し", page: null, children: [] },
+    ]);
+  });
+
+  it("背景の配置（色はページ全体、画像は収める・覆う・引き伸ばす）", () => {
+    const page = blankPage({ width: 200, height: 100 });
+    const st = (spec: BackgroundSpec) => setDecoration({ pages: [page] }, "background", spec);
+    expect(backgroundItems(st({ content: { kind: "color", color: "#ff0000" }, opacity: 0.5, range: "" }), 0)).toEqual([
+      { kind: "rect", x: 100, y: 50, width: 200, height: 100, color: "#ff0000", opacity: 0.5 },
+    ]);
+    const img = (fit: "fit" | "cover" | "stretch") => backgroundItems(st({ content: { kind: "image", imageId: "i", width: 10, height: 10, fit }, opacity: 1, range: "" }), 0)[0];
+    expect(img("fit")).toMatchObject({ width: 100, height: 100 });
+    expect(img("cover")).toMatchObject({ width: 200, height: 200 });
+    expect(img("stretch")).toMatchObject({ width: 200, height: 100 });
+    expect(backgroundItems(st({ content: { kind: "color", color: "#ff0000" }, opacity: 1, range: "2" }), 0)).toEqual([]);
+  });
+
+  it("白紙の判定：汚れ・端の影は無視し、文字があれば白紙でない", () => {
+    const w = 100;
+    const h = 140;
+    const make = (paint: (x: number, y: number) => number) => {
+      const px = new Uint8Array(w * h * 4);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px.set([paint(x, y), paint(x, y), paint(x, y), 255], (y * w + x) * 4);
+      return px;
+    };
+    // 少し黄ばんだ紙＋端の影＋小さな汚れ1点
+    const blank = make((x, y) => (x < 3 || y > h - 3 ? 40 : x === 50 && y === 70 ? 0 : 235));
+    expect(isBlankRatio(inkRatio(blank, w, h))).toBe(true);
+    // 文字のような横線が数本
+    const text = make((x, y) => (y % 20 === 0 && y > 10 && y < 130 && x > 10 && x < 90 ? 0 : 250));
+    expect(isBlankRatio(inkRatio(text, w, h))).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import {
   setDecoration,
   SLOTS,
   type Align,
+  type BackgroundSpec,
   type Decorations,
   type HeaderFooterSpec,
   type PageNumberFormat,
@@ -288,6 +289,81 @@ export function WatermarkDialog() {
         </div>
       </fieldset>
       <CommonFields v={c} set={(p) => setC({ ...c, ...p })} showFont={kind === "text"} />
+    </Modal>
+  );
+}
+
+const BG_COLORS = ["#fff8e1", "#e3f2fd", "#e8f5e9", "#fce4ec", "#f5f5f5", "#fffde7"];
+
+export function BackgroundDialog() {
+  const cur = getDoc().decorations?.background;
+  const curImage = cur?.content.kind === "image" ? cur.content : undefined;
+  const [kind, setKind] = useState<"color" | "image">(cur?.content.kind ?? "color");
+  const [color, setColor] = useState(cur?.content.kind === "color" ? cur.content.color : BG_COLORS[0]);
+  const [image, setImage] = useState(curImage);
+  const [fit, setFit] = useState<"stretch" | "fit" | "cover">(curImage?.fit ?? "cover");
+  const [opacity, setOpacity] = useState(Math.round((cur?.opacity ?? 1) * 100));
+  const [range, setRange] = useState(cur?.range ?? "");
+  const err = rangeError(range);
+
+  const pickImage = async () => {
+    const info = await loadImageResource();
+    if (info) setImage({ kind: "image", imageId: info.id, width: info.width, height: info.height, fit });
+  };
+  const ok = !err && opacity >= 1 && opacity <= 100 && (kind === "color" ? /^#[0-9a-f]{6}$/i.test(color) : !!image);
+  const submit = () => {
+    const content: BackgroundSpec["content"] = kind === "color" ? { kind: "color", color } : { ...image!, fit };
+    apply("background", { content, opacity: opacity / 100, range: range.trim() }, "背景を付けました");
+  };
+
+  return (
+    <Modal title="背景" onClose={close} footer={<Footer exists={!!cur} onRemove={() => apply("background", undefined, "背景を外しました")} onOk={submit} okDisabled={!ok} />}>
+      <p className="hint">ページの内容の下に色や画像を敷きます。スキャンした PDF など、ページ全体が白で塗られているものでは隠れて見えません。</p>
+      <fieldset>
+        <legend>内容</legend>
+        <label>
+          <input type="radio" checked={kind === "color"} onChange={() => setKind("color")} data-testid="bg-kind-color" /> 色
+        </label>{" "}
+        <label>
+          <input type="radio" checked={kind === "image"} onChange={() => setKind("image")} data-testid="bg-kind-image" /> 画像
+        </label>
+        {kind === "color" ? (
+          <div className="field-row bg-colors">
+            {BG_COLORS.map((c) => (
+              <button key={c} type="button" className={`swatch ${c === color ? "is-on" : ""}`} style={{ background: c }} onClick={() => setColor(c)} aria-label={c} aria-pressed={c === color} />
+            ))}
+            <label className="field">
+              色
+              <input type="color" value={color} onChange={(e) => setColor(e.target.value)} data-testid="bg-color" />
+            </label>
+          </div>
+        ) : (
+          <div className="field-row">
+            <button type="button" onClick={pickImage} data-testid="bg-pick-image">
+              {image ? "画像を変える…" : "画像を選ぶ…"}
+            </button>
+            <label className="field">
+              合わせ方
+              <select value={fit} onChange={(e) => setFit(e.target.value as typeof fit)} data-testid="bg-fit">
+                <option value="cover">全体を覆う（はみ出す分は切れる）</option>
+                <option value="fit">全体が入るように</option>
+                <option value="stretch">引き伸ばす</option>
+              </select>
+            </label>
+          </div>
+        )}
+      </fieldset>
+      <div className="field-row">
+        <label className="field">
+          不透明度（%）
+          <input type="number" min={1} max={100} value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} data-testid="bg-opacity" />
+        </label>
+        <label className="field">
+          付けるページ
+          <input value={range} placeholder="空欄なら全ページ（例: 2-）" onChange={(e) => setRange(e.target.value)} aria-invalid={!!err} data-testid="bg-range" />
+        </label>
+      </div>
+      {err && <p className="error-text small">{err}</p>}
     </Modal>
   );
 }
