@@ -15,7 +15,8 @@ import {
   shiftSelected,
 } from "../state/actions";
 import { openSearch } from "../state/search";
-import { isAnnotTool, redo, requestScroll, setViewOptions, undo, useCanRedo, useCanUndo, useDoc, useEditor, type AnnotTool, type ViewMode } from "../state/store";
+import { FIELD_TOOL_TYPES, setFieldTool } from "../state/fields";
+import { isAnnotTool, isFieldTool, redo, requestScroll, setViewOptions, undo, useCanRedo, useCanUndo, useDoc, useEditor, type AnnotTool, type FieldTool, type ViewMode } from "../state/store";
 import { flattenAllAnnotations, setTool, showAnnotationList } from "../state/annotations";
 import { useRecent } from "../state/recent";
 import { PX_PER_PT_AT_100, zoomStep } from "./Viewer";
@@ -213,6 +214,7 @@ const icons = {
   sign: <I d="M3 17c3-1 4-8 6-8s0 8 2 8 3-4 4-4 1 3 3 3M3 21h18" />,
   annot: <I d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4M14 20h6" />,
   recent: <I d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2" />,
+  form: <I d="M4 5h16v5H4zM4 14h16v5H4zM7 7.5h5M7 16.5h3" />,
   props: <I d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" />,
 };
 
@@ -226,6 +228,7 @@ const ANNOT_TOOL_LABELS: Record<AnnotTool, string> = {
   arrow: "矢印",
   ink: "手書き",
   note: "コメント",
+  stamp: "スタンプ…",
 };
 
 export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v: "pages" | "grid") => void }) {
@@ -346,7 +349,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
           testId="text-tool"
         />
         <Btn label="画像" title="画像を置く" icon={icons.image} onClick={addImageToActivePage} disabled={!hasTarget} compact />
-        <Btn label="署名" icon={icons.sign} onClick={() => openDialog("signature")} disabled={!hasTarget} testId="signature" />
+        <Btn label="署名" icon={icons.sign} onClick={() => openDialog("signature")} disabled={!hasTarget} testId="signature" compact />
         <Menu
           label="注釈"
           icon={icons.annot}
@@ -360,12 +363,30 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
               testId: `annot-tool-${t}`,
               onClick: () => {
                 if (view === "grid") setView("pages");
-                setTool(t);
+                if (t === "stamp") useEditor.setState({ dialog: { kind: "stamp" } });
+                else setTool(t);
               },
             })),
             { label: "注釈の一覧", onClick: () => showAnnotationList(), testId: "menu-annot-list" },
             { label: "注釈を確定（フラット化）…", onClick: flattenAllAnnotations, testId: "menu-annot-flatten" },
           ]}
+        />
+        <Menu
+          label="フォーム（入力欄を作る）"
+          icon={icons.form}
+          compact
+          disabled={!hasDoc}
+          pressed={isFieldTool(tool)}
+          testId="form-menu"
+          items={(Object.keys(FIELD_TOOL_TYPES) as FieldTool[]).map((t) => ({
+            label: FIELD_TOOL_TYPES[t].label,
+            checked: tool === t,
+            testId: `form-tool-${t}`,
+            onClick: () => {
+              if (view === "grid") setView("pages");
+              setFieldTool(t);
+            },
+          }))}
         />
       </Group>
       <div className="toolbar-spacer" />

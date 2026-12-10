@@ -99,7 +99,7 @@ export type Overlay = TextOverlay | ImageOverlay;
  * 注釈。座標は元ページの座標（content.size の向き、切り抜き前、左上原点・下向き +y、pt）で持つ。
  * そのためページを回す・切り抜く・サイズ変更しても、中身（文字など）と一緒に動く。
  */
-export type Annotation = ShapeAnnotation | InkAnnotation | MarkupAnnotation | NoteAnnotation;
+export type Annotation = ShapeAnnotation | InkAnnotation | MarkupAnnotation | NoteAnnotation | StampAnnotation;
 
 export type Point = [number, number];
 
@@ -157,6 +157,38 @@ export interface NoteAnnotation extends AnnotationBase {
   created?: string;
 }
 
+export type StampShape = "box" | "round";
+
+/** スタンプ。rect の中に、枠と文字（または画像）を描く */
+export interface StampAnnotation extends AnnotationBase {
+  type: "stamp";
+  rect: AnnotRect;
+  /** 文字のスタンプ：1行目（大きい文字） */
+  label: string;
+  /** 2行目（日付・名前など。省略可） */
+  sub?: string;
+  shape: StampShape;
+  /** 画像のスタンプ（label は一覧に出す名前） */
+  imageId?: string;
+}
+
+export type NewFieldType = "text" | "checkbox" | "combobox" | "listbox";
+
+/** 新しく作る入力欄。座標は元ページの座標（注釈と同じ） */
+export interface FieldDef {
+  id: string;
+  type: NewFieldType;
+  /** 欄の名前（英数字。文書内で重ならない） */
+  name: string;
+  rect: AnnotRect;
+  multiline?: boolean;
+  required?: boolean;
+  /** ドロップダウン・リストの選択肢 */
+  options?: string[];
+  /** 最初の値（テキスト・選択肢の文字、チェックボックスは true/false） */
+  value?: string | boolean;
+}
+
 export interface PageRef {
   /** 文書内で一意。複製すると新しい id になる */
   id: string;
@@ -174,6 +206,8 @@ export interface PageRef {
   overlays: Overlay[];
   /** 注釈（元ページの座標で持つ） */
   annotations?: Annotation[];
+  /** 新しく作った入力欄（元ページの座標で持つ） */
+  fields?: FieldDef[];
 }
 
 export interface DocumentState {

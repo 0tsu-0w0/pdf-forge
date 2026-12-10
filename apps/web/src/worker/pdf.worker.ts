@@ -128,6 +128,8 @@ async function exportPdf(state: DocumentState, req: ExportRequest, signal: Abort
   const e = await engine();
   const hasText =
     state.pages.some((p) => p.overlays.some((o) => o.type === "text" && o.text.trim())) ||
+    state.pages.some((p) => p.annotations?.some((a) => a.type === "stamp" && !a.imageId)) ||
+    state.pages.some((p) => p.fields?.some((f) => typeof f.value === "string" && /[^\u0000-\u00ff]/.test(f.value))) ||
     decorationChars(state, req.decorationContext).trim().length > 0 ||
     // 日本語などのフォームの値は、日本語フォントで描く
     Object.values(state.formValues ?? {}).some((v) => Object.values(v).some((x) => typeof x === "string" && /[^\u0000-\u00ff]/.test(x)));

@@ -19,6 +19,13 @@ import {
   editableOutline,
   moveOutlineNode,
   updateOutlineNode,
+  addField,
+  createField,
+  createImageStamp,
+  createStamp,
+  stampBorderWidth,
+  uniqueFieldName,
+  usedFieldNames,
   type DocumentState,
   type PageRef,
   type SourceInfo,
@@ -619,6 +626,94 @@ describe("exportDocument", () => {
       const plain = engine.open(await exportDocument(engine, s, new Map(), new Map()));
       expect(plain.isEncrypted).toBe(false);
       plain.close();
+    });
+  });
+
+  describe("スタンプ・入力欄の作成", () => {
+    const fontOpt = () => ({ font: { bytes: fontBytes, subsetter } });
+
+    it("スタンプ：注釈（Stamp）として付け、確定すればページの中身になる", async () => {
+      const page = blankPage(A4);
+      const stamp = createStamp({ label: "承認", sub: "2026.12.10", color: "#d32f2f", shape: "box" }, 200, 200);
+      const round = { ...createStamp({ label: "済", color: "#d32f2f", shape: "round" }, 400, 200), flattened: true };
+      const s: DocumentState = { pages: [{ ...page, annotations: [stamp, round] }] };
+      const out = engine.open(await exportDocument(engine, s, new Map(), new Map(), fontOpt()));
+      expect(out.annotationSubtypes(0)).toEqual(["stamp"]);
+      // 確定したスタンプの文字はページの文字として取り出せる。注釈のスタンプの文字は含まない
+      const text = out.extractText(0);
+      expect(text).toContain("済");
+      expect(text).not.toContain("承認");
+      // 枠の線が赤く描かれる（注釈の見た目も描画される）
+      const [r, g] = pixelAt(out, 0, stamp.rect.left + stampBorderWidth(stamp.rect) / 2, 200);
+      expect(r).toBeGreaterThan(150);
+      expect(g).toBeLessThan(120);
+      // 文字が描かれている（中央付近に赤い点がある）
+      const { width, rgba } = out.render(0, 1);
+      let redPixels = 0;
+      for (let y = Math.round(stamp.rect.top) + 4; y < stamp.rect.bottom - 4; y++) {
+        for (let x = Math.round(stamp.rect.left) + 6; x < stamp.rect.right - 6; x++) {
+          const i = (y * width + x) * 4;
+          if (rgba[i] > 150 && rgba[i + 1] < 120) redPixels++;
+        }
+      }
+      expect(redPixels).toBeGreaterThan(30);
+      out.close();
+    });
+
+    it("画像のスタンプ", async () => {
+      const page = blankPage(A4);
+      const stamp = createImageStamp("red", "印影", 1, 100, 100, 40);
+      const s: DocumentState = { pages: [{ ...page, annotations: [stamp] }] };
+      const out = engine.open(await exportDocument(engine, s, new Map(), new Map([["red", red]])));
+      expect(out.annotationSubtypes(0)).toEqual(["stamp"]);
+      expect(pixelAt(out, 0, 100, 100)).toEqual([255, 0, 0]);
+      out.close();
+    });
+
+    it("入力欄を作る：種類・名前・選択肢・最初の値", async () => {
+      let s: DocumentState = { pages: [blankPage(A4)] };
+      const id = s.pages[0].id;
+      const used = usedFieldNames(s);
+      const name = createField("text", uniqueFieldName("text", used), 50, 50);
+      s = addField(s, id, { ...name, value: "山田 太郎" });
+      s = addField(s, id, { ...createField("text", "memo", 50, 100, { width: 200, height: 80 }), multiline: true, required: true, value: "hello" });
+      s = addField(s, id, { ...createField("checkbox", "agree", 50, 200), value: true });
+      s = addField(s, id, { ...createField("combobox", "size", 50, 240), options: ["S", "M", "L"], value: "M" });
+      s = addField(s, id, createField("listbox", "list1", 50, 280));
+      expect(usedFieldNames(s).has("text1")).toBe(true);
+      expect(uniqueFieldName("text", usedFieldNames(s))).toBe("text2");
+      const out = engine.open(await exportDocument(engine, s, new Map(), new Map(), fontOpt()));
+      const fields = out.formFields();
+      const by = Object.fromEntries(fields.map((f) => [f.name, f]));
+      expect(Object.keys(by).sort()).toEqual(["agree", "list1", "memo", "size", "text1"]);
+      expect(by.text1.type).toBe("text");
+      expect(by.text1.value).toBe("山田 太郎");
+      // 左上原点の座標で、作った位置に置かれる
+      expect(by.text1.rect.left).toBeCloseTo(50, 0);
+      expect(by.text1.rect.top).toBeCloseTo(50, 0);
+      expect(by.text1.rect.right).toBeCloseTo(210, 0);
+      expect(by.memo.multiline).toBe(true);
+      expect(by.memo.value).toBe("hello");
+      expect(by.agree.checked).toBe(true);
+      expect(by.size.type).toBe("combobox");
+      expect(by.size.options).toEqual(["S", "M", "L"]);
+      expect(by.size.value).toBe("M");
+      expect(by.list1.options).toEqual(["選択肢1", "選択肢2"]);
+      // 日本語の値は日本語フォントでページに描く
+      expect(out.extractText(0)).toContain("山田");
+      out.close();
+    });
+
+    it("複製したページの入力欄は、名前に番号を付けて別の欄にする", async () => {
+      let s: DocumentState = { pages: [blankPage(A4)] };
+      s = addField(s, s.pages[0].id, createField("text", "name", 50, 50));
+      s = duplicatePages(s, [s.pages[0].id]).state;
+      const out = engine.open(await exportDocument(engine, s, new Map(), new Map()));
+      expect(out.formFields().map((f) => [f.page, f.name])).toEqual([
+        [0, "name"],
+        [1, "name_2"],
+      ]);
+      out.close();
     });
   });
 });

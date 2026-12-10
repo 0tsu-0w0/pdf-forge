@@ -1,13 +1,14 @@
 /**
  * 注釈の一覧（左のタブ）と、選んだ注釈のプロパティ（右）。
  */
-import { annotationLabel, contentPtPerDisplayPt, documentAnnotations, type Annotation, type PageRef } from "@pdf-forge/core";
+import { annotationLabel, contentPtPerDisplayPt, documentAnnotations, type Annotation, type PageRef, type StampAnnotation } from "@pdf-forge/core";
 import { deleteAnnotation, flattenAllAnnotations, focusAnnotation, patchAnnotation } from "../state/annotations";
 import { useDoc, useEditor } from "../state/store";
 
 function summary(a: Annotation): string {
   if (a.type === "note") return a.text || "（本文なし）";
   if (a.type === "markup") return a.text ?? "";
+  if (a.type === "stamp") return [a.label, a.sub].filter(Boolean).join(" ");
   return "";
 }
 
@@ -89,10 +90,49 @@ export function AnnotationProps({ page, annotation: a }: { page: PageRef; annota
         </>
       )}
       {a.type === "markup" && a.text && <p className="annot-note-text">{a.text}</p>}
+      {a.type === "stamp" && <StampProps page={page} stamp={a} />}
       <p className="hint">ドラッグで移動できます。Delete キーで削除します。</p>
       <button className="danger" onClick={() => deleteAnnotation(page.id, a.id)} data-testid="annot-delete">
         削除
       </button>
     </aside>
+  );
+}
+
+/** スタンプの大きさ・文字 */
+function StampProps({ page, stamp: a }: { page: PageRef; stamp: StampAnnotation }) {
+  const resize = (f: number) => {
+    const r = a.rect;
+    const cx = (r.left + r.right) / 2;
+    const cy = (r.top + r.bottom) / 2;
+    const w = ((r.right - r.left) * f) / 2;
+    const h = ((r.bottom - r.top) * f) / 2;
+    if (w * 2 < 8 || w * 2 > 2000) return;
+    patchAnnotation(page.id, a.id, { rect: { left: cx - w, right: cx + w, top: cy - h, bottom: cy + h } });
+  };
+  return (
+    <>
+      {!a.imageId && (
+        <>
+          <label className="field">
+            文字
+            <input value={a.label} maxLength={12} onChange={(e) => e.target.value.trim() && patchAnnotation(page.id, a.id, { label: e.target.value })} data-testid="stamp-prop-label" />
+          </label>
+          <label className="field">
+            2行目
+            <input value={a.sub ?? ""} maxLength={24} onChange={(e) => patchAnnotation(page.id, a.id, { sub: e.target.value || undefined })} data-testid="stamp-prop-sub" />
+          </label>
+        </>
+      )}
+      <div className="field-row">
+        大きさ
+        <button type="button" onClick={() => resize(1 / 1.2)} data-testid="stamp-smaller">
+          小さく
+        </button>
+        <button type="button" onClick={() => resize(1.2)} data-testid="stamp-bigger">
+          大きく
+        </button>
+      </div>
+    </>
   );
 }

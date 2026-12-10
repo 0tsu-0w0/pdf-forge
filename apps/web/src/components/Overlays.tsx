@@ -63,6 +63,7 @@ function OverlayItem({ page, overlay: o, k }: { page: PageRef; overlay: Overlay;
   const select = () =>
     useEditor.setState({
       selectedOverlay: { pageId: page.id, overlayId: o.id },
+      selectedField: null,
       activePageId: page.id,
       editingOverlay: useEditor.getState().editingOverlay?.overlayId === o.id ? useEditor.getState().editingOverlay : null,
     });

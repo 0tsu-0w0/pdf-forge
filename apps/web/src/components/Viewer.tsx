@@ -14,6 +14,7 @@ import { useDoc, useEditor, type ViewMode } from "../state/store";
 import { EditableOverlays } from "./Overlays";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { FormLayer } from "./FormLayer";
+import { FieldLayer } from "./FieldLayer";
 import { isAnnotTool } from "../state/store";
 import { PageFrame } from "./PageFrame";
 
@@ -140,6 +141,7 @@ export function Viewer() {
         editingOverlay: null,
         selectedAnnotation: null,
         editingNote: null,
+        selectedField: null,
       });
       selectPage(
         pageId,
@@ -174,6 +176,7 @@ export function Viewer() {
                       <FormLayer page={page} pxPerPt={kk} />
                       <EditableOverlays page={page} pxPerPt={kk} />
                       <AnnotationLayer page={page} pxPerPt={kk} />
+                      <FieldLayer page={page} pxPerPt={kk} />
                     </>
                   )}
                   className="viewer-frame"

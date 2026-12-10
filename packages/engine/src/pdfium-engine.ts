@@ -57,7 +57,7 @@ export interface FormText {
 }
 
 /** 注釈の種類（FPDF_ANNOT_*） */
-const ANNOT_SUBTYPES = { text: 1, square: 5, circle: 6, highlight: 9, underline: 10, strikeout: 12, ink: 15 } as const;
+const ANNOT_SUBTYPES = { text: 1, square: 5, circle: 6, highlight: 9, underline: 10, strikeout: 12, stamp: 13, ink: 15 } as const;
 /** FPDF_ANNOT_FLAG_PRINT */
 const ANNOT_FLAG_PRINT = 4;
 
@@ -78,6 +78,25 @@ export interface AnnotSpec {
   /** 手書きの線 */
   ink?: [number, number][][];
 }
+
+/** 新しく作る入力欄。座標は回転なしのページ座標（y上向き、pt） */
+export interface FieldSpec {
+  type: "text" | "checkbox" | "combobox" | "listbox";
+  name: string;
+  rect: { left: number; bottom: number; right: number; top: number };
+  multiline?: boolean;
+  required?: boolean;
+  readOnly?: boolean;
+  /** ドロップダウン・リストの選択肢 */
+  options?: string[];
+  /** 文字の大きさ（0 は自動） */
+  fontSize?: number;
+  /** チェックボックス：最初からチェックする */
+  checked?: boolean;
+}
+
+/** FPDF_FORMFIELD_* */
+const FIELD_TYPE_CODES: Record<FieldSpec["type"], number> = { checkbox: 2, combobox: 4, listbox: 5, text: 6 };
 
 /** FPDF_MATCHCASE */
 const MATCH_CASE = 1;
@@ -548,6 +567,69 @@ export class PdfDocument {
     });
   }
 
+  /**
+   * 入力欄を新しく作る（AcroForm に足す）。値は作ったあと fillForm で入れる。
+   * 見た目は PDFium が作る（枠・背景・チェックの印）。
+   */
+  addFormFields(index: number, fields: FieldSpec[]): void {
+    if (!fields.length) return;
+    const a = this.engine._alloc;
+    this.withPage(index, (page) => {
+      const info = this.m.PDFiumExt_OpenFormFillInfo();
+      const form = this.m.PDFiumExt_InitFormFillEnvironment(this.ptr, info);
+      this.m.FORM_OnAfterLoadPage(page, form);
+      try {
+        for (const f of fields) {
+          const name = a.utf16(f.name);
+          const annot = this.m.EPDFPage_CreateFormField(page, form, FIELD_TYPE_CODES[f.type], name);
+          a.free(name);
+          if (!annot) throw new Error("入力欄を作れませんでした");
+          try {
+            const rect = a.malloc(16);
+            new Float32Array(a.heapF32().buffer, rect, 4).set([f.rect.left, f.rect.top, f.rect.right, f.rect.bottom]);
+            this.m.FPDFAnnot_SetRect(annot, rect);
+            a.free(rect);
+            this.m.FPDFAnnot_SetFlags(annot, ANNOT_FLAG_PRINT);
+            // 文字は Helvetica（4）・黒。枠は灰色の実線、背景は白
+            const da = a.utf16(`/Helv ${f.fontSize ?? 0} Tf 0 g`);
+            this.m.FPDFAnnot_SetStringValue(annot, "DA", da);
+            a.free(da);
+            this.m.EPDFAnnot_SetBorderStyle(annot, 1, 1);
+            this.m.EPDFAnnot_SetMKColor(annot, 0, 128, 128, 128);
+            this.m.EPDFAnnot_SetMKColor(annot, 1, 255, 255, 255);
+            let flags = 0;
+            if (f.readOnly) flags |= 1;
+            if (f.required) flags |= 2;
+            if (f.type === "text" && f.multiline) flags |= 1 << 12;
+            if (f.type === "combobox") flags |= 1 << 17;
+            this.m.FPDFAnnot_SetFormFieldFlags(form, annot, flags);
+            const options = f.options ?? [];
+            if ((f.type === "combobox" || f.type === "listbox") && options.length) {
+              const arr = a.malloc(options.length * 4);
+              const ptrs = options.map((o) => a.utf16(o));
+              ptrs.forEach((p, i) => this.m.pdfium.setValue(arr + i * 4, p, "*"));
+              this.m.EPDFAnnot_SetFormFieldOptions(form, annot, arr, options.length);
+              for (const p of ptrs) a.free(p);
+              a.free(arr);
+            }
+            this.m.EPDFAnnot_GenerateFormFieldAP(annot);
+            if (f.type === "checkbox") {
+              const w = a.utf16(f.checked ? "Yes" : "Off");
+              this.m.EPDFAnnot_SetFormFieldValue(form, annot, w);
+              a.free(w);
+            }
+          } finally {
+            this.m.FPDFPage_CloseAnnot(annot);
+          }
+        }
+      } finally {
+        this.m.FORM_OnBeforeClosePage(page, form);
+        this.m.PDFiumExt_ExitFormFillEnvironment(form);
+        this.m.PDFiumExt_CloseFormFillInfo(info);
+      }
+    });
+  }
+
   /** フォームを扱う環境を用意して fn を呼ぶ（ページごとに読み込み・後始末する道具付き） */
   private withForm<T>(fn: (form: number, eachWidget: (cb: (page: number, pageIndex: number, annot: number) => void) => void) => T): T {
     const info = this.m.PDFiumExt_OpenFormFillInfo();
@@ -742,68 +824,106 @@ export class PdfDocument {
         if (under) this.m.FPDFPage_InsertObjectAtIndex(page, obj, at++);
         else this.m.FPDFPage_InsertObject(page, obj);
       };
-      const editor: PageEditor = {
-        addText: (font, text, fontSize, matrix, [r, g, b], opacity = 1) => {
-          if (!text) return;
-          const obj = this.m.FPDFPageObj_CreateTextObj(this.ptr, font, fontSize);
-          const wptr = this.engine._alloc.utf16(text);
-          this.m.FPDFText_SetText(obj, wptr);
-          this.engine._alloc.free(wptr);
-          this.m.FPDFPageObj_SetFillColor(obj, r, g, b, alpha(opacity));
-          this.m.FPDFPageObj_Transform(obj, ...matrix);
-          insert(obj);
-        },
-        addImage: (bytes, kind, matrix, opacity = 1) => {
-          const obj = this.m.FPDFPageObj_NewImageObj(this.ptr);
-          const ptr = this.engine._alloc.copyIn(bytes);
-          const ok =
-            kind === "jpeg"
-              ? this.m.EPDFImageObj_SetJpeg(0, 0, obj, ptr, bytes.byteLength)
-              : this.m.EPDFImageObj_SetPng(0, 0, obj, ptr, bytes.byteLength);
-          this.engine._alloc.free(ptr);
-          if (!ok) {
-            this.m.FPDFPageObj_Destroy(obj);
-            throw new Error("画像を埋め込めませんでした");
-          }
-          // 画像の不透明度は、塗りの不透明度（/ca）として効く
-          if (opacity < 1) this.m.FPDFPageObj_SetFillColor(obj, 0, 0, 0, alpha(opacity));
-          this.m.FPDFImageObj_SetMatrix(obj, ...matrix);
-          insert(obj);
-        },
-        drawPage: (src, srcIndex, matrix) => {
-          const xobj = this.m.FPDF_NewXObjectFromPage(this.ptr, src.ptr, srcIndex);
-          if (!xobj) throw new Error("ページを取り込めませんでした");
-          xobjects.push(xobj);
-          const form = this.m.FPDF_NewFormObjectFromXObject(xobj);
-          this.m.FPDFPageObj_Transform(form, ...matrix);
-          insert(form);
-        },
-        addPath: (p) => {
-          const first = p.segs[0];
-          if (!first || first[0] !== "M") return;
-          const obj = this.m.FPDFPageObj_CreateNewPath(first[1], first[2]);
-          for (const seg of p.segs.slice(1)) {
-            if (seg[0] === "M") this.m.FPDFPath_MoveTo(obj, seg[1], seg[2]);
-            else if (seg[0] === "L") this.m.FPDFPath_LineTo(obj, seg[1], seg[2]);
-            else if (seg[0] === "C") this.m.FPDFPath_BezierTo(obj, seg[1], seg[2], seg[3], seg[4], seg[5], seg[6]);
-            else this.m.FPDFPath_Close(obj);
-          }
-          const a = alpha(p.opacity ?? 1);
-          if (p.stroke) {
-            this.m.FPDFPageObj_SetStrokeColor(obj, ...p.stroke.rgb, a);
-            this.m.FPDFPageObj_SetStrokeWidth(obj, p.stroke.width);
-            this.m.FPDFPageObj_SetLineCap(obj, 1);
-            this.m.FPDFPageObj_SetLineJoin(obj, 1);
-          }
-          if (p.fill) this.m.FPDFPageObj_SetFillColor(obj, ...p.fill, a);
-          this.m.FPDFPath_SetDrawMode(obj, p.fill ? 2 : 0, !!p.stroke);
-          insert(obj);
-        },
-      };
-      fn(editor);
+      fn(this.makeEditor(insert, xobjects));
       this.m.FPDFPage_GenerateContent(page);
       for (const x of xobjects) this.m.FPDF_CloseXObject(x);
     });
+  }
+
+  /**
+   * スタンプの注釈を付ける。見た目は draw で置いたもの（文字・画像・図形）から PDFium が作る。
+   * 座標は回転なしのページ座標（y上向き）。
+   */
+  addStamp(index: number, s: { rect: AnnotSpec["rect"]; color: [number, number, number]; contents?: string }, draw: (editor: PageEditor) => void): void {
+    const a = this.engine._alloc;
+    this.withPage(index, (page) => {
+      const annot = this.m.FPDFPage_CreateAnnot(page, ANNOT_SUBTYPES.stamp);
+      if (!annot) throw new Error("スタンプを作れませんでした");
+      const xobjects: number[] = [];
+      try {
+        const rect = a.malloc(16);
+        new Float32Array(a.heapF32().buffer, rect, 4).set([s.rect.left, s.rect.top, s.rect.right, s.rect.bottom]);
+        this.m.FPDFAnnot_SetRect(annot, rect);
+        a.free(rect);
+        this.m.FPDFAnnot_SetColor(annot, 0, ...s.color, 255);
+        this.m.FPDFAnnot_SetFlags(annot, ANNOT_FLAG_PRINT);
+        if (s.contents) {
+          const w = a.utf16(s.contents);
+          this.m.FPDFAnnot_SetStringValue(annot, "Contents", w);
+          a.free(w);
+        }
+        draw(
+          this.makeEditor((obj) => {
+            if (!this.m.FPDFAnnot_AppendObject(annot, obj)) throw new Error("スタンプの見た目を作れませんでした");
+          }, xobjects),
+        );
+      } finally {
+        this.m.FPDFPage_CloseAnnot(annot);
+        for (const x of xobjects) this.m.FPDF_CloseXObject(x);
+      }
+    });
+  }
+
+  /** 置いたものを insert に渡す PageEditor */
+  private makeEditor(insert: (obj: number) => void, xobjects: number[]): PageEditor {
+    return {
+      addText: (font, text, fontSize, matrix, [r, g, b], opacity = 1) => {
+        if (!text) return;
+        const obj = this.m.FPDFPageObj_CreateTextObj(this.ptr, font, fontSize);
+        const wptr = this.engine._alloc.utf16(text);
+        this.m.FPDFText_SetText(obj, wptr);
+        this.engine._alloc.free(wptr);
+        this.m.FPDFPageObj_SetFillColor(obj, r, g, b, alpha(opacity));
+        this.m.FPDFPageObj_Transform(obj, ...matrix);
+        insert(obj);
+      },
+      addImage: (bytes, kind, matrix, opacity = 1) => {
+        const obj = this.m.FPDFPageObj_NewImageObj(this.ptr);
+        const ptr = this.engine._alloc.copyIn(bytes);
+        const ok =
+          kind === "jpeg"
+            ? this.m.EPDFImageObj_SetJpeg(0, 0, obj, ptr, bytes.byteLength)
+            : this.m.EPDFImageObj_SetPng(0, 0, obj, ptr, bytes.byteLength);
+        this.engine._alloc.free(ptr);
+        if (!ok) {
+          this.m.FPDFPageObj_Destroy(obj);
+          throw new Error("画像を埋め込めませんでした");
+        }
+        // 画像の不透明度は、塗りの不透明度（/ca）として効く
+        if (opacity < 1) this.m.FPDFPageObj_SetFillColor(obj, 0, 0, 0, alpha(opacity));
+        this.m.FPDFImageObj_SetMatrix(obj, ...matrix);
+        insert(obj);
+      },
+      drawPage: (src, srcIndex, matrix) => {
+        const xobj = this.m.FPDF_NewXObjectFromPage(this.ptr, src.ptr, srcIndex);
+        if (!xobj) throw new Error("ページを取り込めませんでした");
+        xobjects.push(xobj);
+        const form = this.m.FPDF_NewFormObjectFromXObject(xobj);
+        this.m.FPDFPageObj_Transform(form, ...matrix);
+        insert(form);
+      },
+      addPath: (p) => {
+        const first = p.segs[0];
+        if (!first || first[0] !== "M") return;
+        const obj = this.m.FPDFPageObj_CreateNewPath(first[1], first[2]);
+        for (const seg of p.segs.slice(1)) {
+          if (seg[0] === "M") this.m.FPDFPath_MoveTo(obj, seg[1], seg[2]);
+          else if (seg[0] === "L") this.m.FPDFPath_LineTo(obj, seg[1], seg[2]);
+          else if (seg[0] === "C") this.m.FPDFPath_BezierTo(obj, seg[1], seg[2], seg[3], seg[4], seg[5], seg[6]);
+          else this.m.FPDFPath_Close(obj);
+        }
+        const a = alpha(p.opacity ?? 1);
+        if (p.stroke) {
+          this.m.FPDFPageObj_SetStrokeColor(obj, ...p.stroke.rgb, a);
+          this.m.FPDFPageObj_SetStrokeWidth(obj, p.stroke.width);
+          this.m.FPDFPageObj_SetLineCap(obj, 1);
+          this.m.FPDFPageObj_SetLineJoin(obj, 1);
+        }
+        if (p.fill) this.m.FPDFPageObj_SetFillColor(obj, ...p.fill, a);
+        this.m.FPDFPath_SetDrawMode(obj, p.fill ? 2 : 0, !!p.stroke);
+        insert(obj);
+      },
+    };
   }
 
   /**

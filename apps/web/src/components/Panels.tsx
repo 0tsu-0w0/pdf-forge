@@ -6,6 +6,7 @@ import { clearRecent, forgetRecent, useRecent } from "../state/recent";
 import { dismissToast, getDoc, useDoc, useEditor, useIsDirty } from "../state/store";
 import { OutlinePanel, useDocumentOutline } from "./OutlinePanel";
 import { AnnotationList, AnnotationProps } from "./AnnotationPanel";
+import { FieldProps } from "./FieldPanel";
 import { PageList } from "./PageList";
 
 export function Sidebar() {
@@ -97,10 +98,14 @@ export function PropertiesPanel() {
   const activePageId = useEditor((s) => s.activePageId);
 
   const selectedAnnotation = useEditor((s) => s.selectedAnnotation);
+  const selectedField = useEditor((s) => s.selectedField);
+  const fieldPage = selectedField ? doc.pages.find((p) => p.id === selectedField.pageId) : null;
+  const field = fieldPage?.fields?.find((f) => f.id === selectedField!.id);
   const page = selectedOverlay ? doc.pages.find((p) => p.id === selectedOverlay.pageId) : null;
   const overlay = page?.overlays.find((o) => o.id === selectedOverlay!.overlayId);
   const annPage = selectedAnnotation ? doc.pages.find((p) => p.id === selectedAnnotation.pageId) : null;
   const annotation = annPage?.annotations?.find((a) => a.id === selectedAnnotation!.id);
+  if (fieldPage && field) return <FieldProps page={fieldPage} field={field} />;
   if (annPage && annotation) return <AnnotationProps page={annPage} annotation={annotation} />;
 
   if (page && overlay) {
