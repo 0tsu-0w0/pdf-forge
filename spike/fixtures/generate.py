@@ -130,8 +130,32 @@ def blank_scan_document(path: str) -> None:
     c.save()
 
 
+def scanned_document(path: str) -> None:
+    """文字を画像にしただけの PDF（2ページ、テキストなし）。OCR の確認用。"""
+    from PIL import Image, ImageDraw, ImageFont
+    from reportlab.lib.utils import ImageReader
+
+    c = canvas.Canvas(path, pagesize=A4)
+    w, h = A4
+    dpi = 200
+    font = ImageFont.truetype(FONT, 40)
+    pages = [
+        ["請求書 第1024号", "株式会社サンプル 御中", "合計金額 12,800円", "Invoice for scanning test"],
+        ["議事録 2026年度 第3回", "出席者 山田 佐藤 鈴木", "Next meeting is on Friday"],
+    ]
+    for lines in pages:
+        img = Image.new("L", (int(w / 72 * dpi), int(h / 72 * dpi)), 255)
+        d = ImageDraw.Draw(img)
+        for k, line in enumerate(lines):
+            d.text((160, 200 + k * 110), line, fill=0, font=font)
+        c.drawImage(ImageReader(img), 0, 0, w, h)
+        c.showPage()
+    c.save()
+
+
 if __name__ == "__main__":
     blank_scan_document(os.path.join(HERE, "blank-6.pdf"))
+    scanned_document(os.path.join(HERE, "scan-2.pdf"))
     form_document(os.path.join(HERE, "form-1.pdf"))
     jp_document(os.path.join(HERE, "jp-100.pdf"), 100)
     simple_document(os.path.join(HERE, "letter-3.pdf"), letter, "Letter", 3)

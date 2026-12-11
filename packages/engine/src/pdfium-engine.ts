@@ -214,6 +214,8 @@ export class PdfiumEngine {
 const PAGEOBJ_TEXT = 1;
 /** FPDF_ANNOT_FILEATTACHMENT */
 const ANNOT_FILEATTACHMENT = 17;
+/** FPDF_TEXTRENDERMODE_INVISIBLE */
+const TEXT_RENDER_INVISIBLE = 3;
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
@@ -1092,15 +1094,52 @@ export class PdfDocument {
 
   /** 墨消し（範囲は findText と同じ元ページの表示座標：/Rotate を反映、左上原点） */
   redactDisplay(index: number, rects: TextRect[]): RedactResult {
-    const toDisplay = userToDisplay(this.pageInfo(index));
-    const [ex, ey] = toDisplay(0, 0);
-    const [ax, ay] = toDisplay(1, 0);
-    const [cx, cy] = toDisplay(0, 1);
-    const toUser = invert([ax - ex, ay - ey, cx - ex, cy - ey, ex, ey]);
+    const toUser = this.displayToUser(index);
     return this.redact(
       index,
       rects.map((r) => boundsOfPoints([apply(toUser, r.left, r.top), apply(toUser, r.right, r.bottom)])),
     );
+  }
+
+  /** 表示座標（/Rotate を反映、左上原点）→ ページ座標（y 上向き） */
+  private displayToUser(index: number): Matrix {
+    const toDisplay = userToDisplay(this.pageInfo(index));
+    const [ex, ey] = toDisplay(0, 0);
+    const [ax, ay] = toDisplay(1, 0);
+    const [cx, cy] = toDisplay(0, 1);
+    return invert([ax - ex, ay - ey, cx - ex, cy - ey, ex, ey]);
+  }
+
+  /**
+   * 見えない文字の層を付ける（OCR の結果）。行ごとに、範囲（表示座標）の幅に合わせて横に伸縮した透明な文字を置く。
+   * 置いた行の数を返す
+   */
+  addTextLayer(index: number, font: number, lines: { text: string; rect: TextRect }[]): number {
+    const toUser = this.displayToUser(index);
+    let n = 0;
+    this.withPage(index, (page) => {
+      for (const l of lines) {
+        const text = l.text.replace(/\s+/g, " ").trim();
+        const w = l.rect.right - l.rect.left;
+        const h = l.rect.bottom - l.rect.top;
+        if (!text || w <= 0 || h <= 0) continue;
+        const size = h;
+        const measured = this.measureText(font, text, size);
+        if (measured <= 0) continue;
+        // 文字の空間（y 上向き）→ 表示座標：左端に合わせ、ベースラインは下端から少し上
+        const local: Matrix = [w / measured, 0, 0, -1, l.rect.left, l.rect.bottom - h * 0.12];
+        const obj = this.m.FPDFPageObj_CreateTextObj(this.ptr, font, size);
+        const wptr = this.engine._alloc.utf16(text);
+        this.m.FPDFText_SetText(obj, wptr);
+        this.engine._alloc.free(wptr);
+        this.m.FPDFTextObj_SetTextRenderMode(obj, TEXT_RENDER_INVISIBLE);
+        this.m.FPDFPageObj_Transform(obj, ...compose(local, toUser));
+        this.m.FPDFPage_InsertObject(page, obj);
+        n++;
+      }
+      if (n) this.m.FPDFPage_GenerateContent(page);
+    });
+    return n;
   }
 
   /** 文書に添付されたファイルの数 */

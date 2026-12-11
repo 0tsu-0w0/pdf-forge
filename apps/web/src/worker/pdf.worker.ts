@@ -241,6 +241,54 @@ const api = {
     return { source: opened.source, result };
   },
 
+  /** OCR 用にページを描いた PNG（元ページの表示の向き。scale は 1pt あたりの画素） */
+  async renderPng(sourceId: string, index: number, scale: number): Promise<Uint8Array> {
+    const src = sources.get(sourceId);
+    if (!src) throw new Error("元ファイルが見つかりません");
+    const { width, height, rgba } = src.doc.render(index, scale);
+    const canvas = new OffscreenCanvas(width, height);
+    canvas.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer as ArrayBuffer), width, height), 0, 0);
+    const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+    return Comlink.transfer(bytes, [bytes.buffer as ArrayBuffer]);
+  },
+
+  /** 元ページに文字（テキスト）があるか */
+  async pageHasText(sourceId: string, index: number): Promise<boolean> {
+    const src = sources.get(sourceId);
+    if (!src) return false;
+    try {
+      return src.doc.extractText(index).trim().length > 0;
+    } catch {
+      return false;
+    }
+  },
+
+  /**
+   * OCR で読み取った文字を見えない層として付けた写しを作って開く（範囲は元ページの表示座標）。
+   * 元ファイルは変えない（元に戻すで、元のページに戻せる）
+   */
+  async applyOcr(sourceId: string, pages: { index: number; lines: { text: string; rect: TextRect }[] }[], name: string): Promise<{ source: SourceInfo; lines: number }> {
+    const src = sources.get(sourceId);
+    if (!src) throw new Error("元ファイルが見つかりません");
+    const e = await engine();
+    const f = await font();
+    const doc = e.open(src.bytes, src.password ?? "");
+    let lines = 0;
+    let bytes: Uint8Array;
+    try {
+      if (doc.isEncrypted) doc.removeEncryption();
+      const chars = [...new Set(pages.flatMap((p) => p.lines.map((l) => l.text)).join(""))].join("");
+      const fontHandle = doc.loadFont(f.subsetter.subset(f.bytes, chars));
+      for (const p of pages) lines += doc.addTextLayer(p.index, fontHandle, p.lines);
+      bytes = doc.save();
+    } finally {
+      doc.close();
+    }
+    const opened = await api.openSource(bytes, name);
+    if (!opened.ok) throw new Error(opened.message);
+    return { source: opened.source, lines };
+  },
+
   /** 元ファイルのページから文字列を探す。結果は items と同じ順（元ページの表示座標の矩形） */
   async search(items: { sourceId: string; index: number }[], query: string, matchCase: boolean): Promise<TextRect[][][]> {
     return items.map(({ sourceId, index }) => {

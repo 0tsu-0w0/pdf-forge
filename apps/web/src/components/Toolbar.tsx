@@ -267,7 +267,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
     const id = useEditor.getState().activePageId;
     if (id) requestScroll(id);
   };
-  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature" | "compress" | "background" | "redactSearch" | "sanitize") => useEditor.setState({ dialog: { kind } });
+  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature" | "compress" | "background" | "redactSearch" | "sanitize" | "ocr") => useEditor.setState({ dialog: { kind } });
   const target = selCount > 1 ? `${selCount}ページ` : "ページ";
 
   return (
@@ -339,7 +339,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
           ]}
         />
         <Menu
-          label="保護"
+          label="文書のツール"
           icon={icons.props}
           disabled={!hasDoc}
           pressed={tool === "redact"}
@@ -347,6 +347,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
           compact
           items={[
             { label: "文書の設定…", onClick: () => openDialog("docProps"), testId: "doc-props" },
+            { label: "文字を読み取る（OCR）…", onClick: () => openDialog("ocr"), testId: "menu-ocr" },
             { label: "範囲を指定して墨消し", onClick: setRedactTool, checked: tool === "redact", testId: "menu-redact-area" },
             { label: "検索して墨消し…", onClick: () => openDialog("redactSearch"), testId: "menu-redact-search" },
             { label: `墨消しを適用${redactions ? `（${redactions}か所）` : ""}…`, onClick: () => void applyAllRedactions(), disabled: !redactions, testId: "menu-redact-apply" },
