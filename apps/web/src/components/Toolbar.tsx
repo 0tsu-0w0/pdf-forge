@@ -267,7 +267,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
     const id = useEditor.getState().activePageId;
     if (id) requestScroll(id);
   };
-  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature" | "compress" | "background" | "redactSearch" | "sanitize" | "ocr") => useEditor.setState({ dialog: { kind } });
+  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature" | "compress" | "background" | "redactSearch" | "sanitize" | "ocr" | "certSign" | "verifySignatures") => useEditor.setState({ dialog: { kind } });
   const target = selCount > 1 ? `${selCount}ページ` : "ページ";
 
   return (
@@ -353,6 +353,8 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
             { label: `墨消しを適用${redactions ? `（${redactions}か所）` : ""}…`, onClick: () => void applyAllRedactions(), disabled: !redactions, testId: "menu-redact-apply" },
             { label: "墨消しの範囲をすべて外す", onClick: clearAllRedactionMarks, disabled: !redactions, testId: "menu-redact-clear" },
             { label: "情報を削除して保存…", onClick: () => openDialog("sanitize"), testId: "menu-sanitize" },
+            { label: "証明書で電子署名…", onClick: () => openDialog("certSign"), testId: "menu-cert-sign" },
+            { label: "電子署名を確かめる…", onClick: () => openDialog("verifySignatures"), testId: "menu-verify-signatures" },
           ]}
         />
       </Group>

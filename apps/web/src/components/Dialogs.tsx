@@ -21,6 +21,7 @@ import { DocPropsDialog } from "./DocPropsDialog";
 import { CompressDialog, ExportImagesDialog, SplitDialog } from "./ExportDialogs";
 import { FilesDialog } from "./FilesDialog";
 import { OcrDialog, RedactSearchDialog, SanitizeDialog } from "./ProtectDialogs";
+import { CertSignDialog, VerifySignaturesDialog } from "./SignatureDialogs";
 import { TargetFieldset, useTargetPages } from "./TargetPages";
 import { PageFrame } from "./PageFrame";
 
@@ -91,6 +92,10 @@ export function Dialogs() {
       return <SanitizeDialog />;
     case "ocr":
       return <OcrDialog />;
+    case "certSign":
+      return <CertSignDialog />;
+    case "verifySignatures":
+      return <VerifySignaturesDialog />;
     case "docProps":
       return <DocPropsDialog onClose={close} />;
     case "files":
