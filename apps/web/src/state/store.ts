@@ -27,9 +27,9 @@ import type { SaveTarget } from "../platform";
 export type AnnotTool = "highlight" | "underline" | "strikeout" | "rect" | "ellipse" | "line" | "arrow" | "ink" | "note" | "stamp";
 /** 入力欄を置く道具 */
 export type FieldTool = "field-text" | "field-multiline" | "field-checkbox" | "field-combobox" | "field-listbox";
-export type Tool = "select" | "text" | AnnotTool | FieldTool;
+export type Tool = "select" | "text" | "redact" | AnnotTool | FieldTool;
 export const isFieldTool = (t: Tool): t is FieldTool => t.startsWith("field-");
-export const isAnnotTool = (t: Tool): t is AnnotTool => t !== "select" && t !== "text" && !isFieldTool(t);
+export const isAnnotTool = (t: Tool): t is AnnotTool => t !== "select" && t !== "text" && t !== "redact" && !isFieldTool(t);
 
 /** 置くスタンプ（文字、または画像） */
 export type StampChoice = { label: string; sub?: string; color: string; shape: StampShape } | { imageId: string; name: string; aspect: number };
@@ -84,6 +84,8 @@ export type Dialog =
   | { kind: "background" }
   | { kind: "blankPages" }
   | { kind: "stamp" }
+  | { kind: "redactSearch" }
+  | { kind: "sanitize" }
   | { kind: "password"; fileName: string; retry: boolean; resolve: (pw: string | null) => void }
   | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void }
   | ({ kind: "files"; resolve: (r: FilesResult | null) => void } & FilesRequest);

@@ -208,6 +208,8 @@ export interface PageRef {
   annotations?: Annotation[];
   /** 新しく作った入力欄（元ページの座標で持つ） */
   fields?: FieldDef[];
+  /** まだ適用していない墨消しの範囲（元ページの座標で持つ） */
+  redactions?: AnnotRect[];
 }
 
 export interface DocumentState {

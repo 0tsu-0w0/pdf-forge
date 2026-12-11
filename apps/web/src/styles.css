@@ -1630,3 +1630,40 @@ button.link {
   cursor: crosshair;
   z-index: 4;
 }
+
+/* 墨消しの範囲（適用前） */
+.redact-mark {
+  position: absolute;
+  z-index: 5;
+  background: rgba(220, 38, 38, 0.14);
+  outline: 2px solid #dc2626;
+  outline-offset: -1px;
+  pointer-events: none;
+}
+.redact-mark.is-draft {
+  background: rgba(0, 0, 0, 0.25);
+  outline-style: dashed;
+}
+.redact-mark-remove {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #dc2626;
+  background: #fff;
+  color: #dc2626;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.redact-draw {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  cursor: crosshair;
+  touch-action: none;
+}

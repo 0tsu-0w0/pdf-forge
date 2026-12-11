@@ -22,6 +22,11 @@ import {
   type ExportImage,
   type ExportSource,
   type PdfDocument,
+  type RedactResult,
+  removeHiddenLayersFromPdf,
+  sanitizePdf,
+  type SanitizeOptions,
+  type SanitizeReport,
   type TextRect,
 } from "@pdf-forge/engine";
 import pdfiumWasmUrl from "@embedpdf/pdfium/pdfium.wasm?url";
@@ -69,6 +74,11 @@ export type OpenResult = ({ ok: true } & OpenedSource) | { ok: false; reason: "p
 export interface ExportRequest {
   title?: string;
   decorationContext: DecorationContext;
+}
+
+export interface SanitizeResult {
+  bytes: Uint8Array;
+  report: SanitizeReport;
 }
 
 export interface CompressResult {
@@ -124,7 +134,14 @@ async function exclusive<T>(onProgress: Progress | undefined, fn: (signal: Abort
   }
 }
 
-async function exportPdf(state: DocumentState, req: ExportRequest, signal: AbortSignal, onProgress?: Progress, extra: { security?: null; inPlace?: boolean } = {}) {
+async function exportPdf(
+  state: DocumentState,
+  req: ExportRequest,
+  signal: AbortSignal,
+  onProgress?: Progress,
+  extra: { security?: null; inPlace?: boolean } = {},
+  srcs: ReadonlyMap<string, ExportSource> = sources,
+) {
   const e = await engine();
   const hasText =
     state.pages.some((p) => p.overlays.some((o) => o.type === "text" && o.text.trim())) ||
@@ -134,7 +151,7 @@ async function exportPdf(state: DocumentState, req: ExportRequest, signal: Abort
     // 日本語などのフォームの値は、日本語フォントで描く
     Object.values(state.formValues ?? {}).some((v) => Object.values(v).some((x) => typeof x === "string" && /[^\u0000-\u00ff]/.test(x)));
   const f = hasText ? await font() : undefined;
-  return exportDocument(e, state, sources, images, {
+  return exportDocument(e, state, srcs, images, {
     font: f,
     title: req.title,
     decorationContext: req.decorationContext,
@@ -194,6 +211,34 @@ const api = {
     }
     if (fields.length) formSources.add(id);
     return { ok: true, source: { id, name, pageCount: pages.length, pages, outline, ...(fields.length ? { fields } : {}) }, encrypted: doc.isEncrypted, metadata };
+  },
+
+  /**
+   * 元ファイルの墨消し済みの写しを作り、新しい元ファイルとして登録する（元のファイルは残す：元に戻すため）。
+   * 範囲は元ページの表示座標。パスワードは外れる（写しは暗号化しない）。
+   */
+  async redactSource(sourceId: string, pages: { index: number; rects: TextRect[] }[], name: string): Promise<{ source: SourceInfo; result: RedactResult }> {
+    const src = sources.get(sourceId);
+    if (!src) throw new Error("元ファイルが見つかりません");
+    const e = await engine();
+    const doc = e.open(src.bytes, src.password ?? "");
+    const result: RedactResult = { images: 0, objects: 0, annotations: 0 };
+    let bytes: Uint8Array;
+    try {
+      if (doc.isEncrypted) doc.removeEncryption();
+      for (const p of pages) {
+        const r = doc.redactDisplay(p.index, p.rects);
+        result.images += r.images;
+        result.objects += r.objects;
+        result.annotations += r.annotations;
+      }
+      bytes = doc.save();
+    } finally {
+      doc.close();
+    }
+    const opened = await api.openSource(bytes, name);
+    if (!opened.ok) throw new Error(opened.message);
+    return { source: opened.source, result };
   },
 
   /** 元ファイルのページから文字列を探す。結果は items と同じ順（元ページの表示座標の矩形） */
@@ -309,6 +354,38 @@ const api = {
       const bytes = r.bytes.byteLength < normal.byteLength ? r.bytes : normal;
       const result: CompressResult = { bytes, before: normal.byteLength, images: bytes === normal ? 0 : r.images };
       return Comlink.transfer(result, [bytes.buffer as ArrayBuffer]);
+    });
+  },
+
+  /**
+   * 情報を取り除いて書き出す（X-04）。非表示のレイヤーは書き出す前に元ファイルごとに取り除き、
+   * そのほかは書き出した PDF から取り除いてからパスワード保護を付ける。
+   */
+  async sanitize(state: DocumentState, req: ExportRequest, opts: SanitizeOptions, onProgress?: Progress): Promise<SanitizeResult> {
+    return exclusive(onProgress, async (signal) => {
+      const e = await engine();
+      let hiddenObjects = 0;
+      let srcs: ReadonlyMap<string, ExportSource> = sources;
+      if (opts.hiddenLayers) {
+        const ids = new Set(state.pages.flatMap((p) => (p.content.kind === "pdf" ? [p.content.sourceId] : [])));
+        const replaced = new Map<string, ExportSource>(sources);
+        for (const id of ids) {
+          if (signal.aborted) throw new ExportAbortedError();
+          const s = sources.get(id);
+          if (!s) continue;
+          const r = removeHiddenLayersFromPdf(e, s.bytes, s.password ?? "");
+          if (!r.removed) continue;
+          hiddenObjects += r.removed;
+          replaced.set(id, { bytes: r.bytes });
+        }
+        srcs = replaced;
+      }
+      const plain = await exportPdf(state, req, signal, onProgress, { security: null }, srcs);
+      const r = sanitizePdf(e, plain, opts, (doc) =>
+        opts.metadata ? applyDocInfo(doc, { ...state, metadata: undefined }) : applyDocInfo(doc, state, { title: req.title }),
+      );
+      const result: SanitizeResult = { bytes: r.bytes, report: { ...r.report, hiddenObjects } };
+      return Comlink.transfer(result, [r.bytes.buffer as ArrayBuffer]);
     });
   },
 

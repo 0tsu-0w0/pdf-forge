@@ -12,6 +12,7 @@ const FIELD_TYPES: FormFieldType[] = ["unknown", "pushbutton", "checkbox", "radi
 /** FPDF_ANNOT_WIDGET */
 const ANNOT_WIDGET = 20;
 
+
 /** FPDF_FONT_TRUETYPE */
 const FONT_TRUETYPE = 2;
 /** FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER（RGBA 順で出力） */
@@ -98,6 +99,44 @@ export interface FieldSpec {
 /** FPDF_FORMFIELD_* */
 const FIELD_TYPE_CODES: Record<FieldSpec["type"], number> = { checkbox: 2, combobox: 4, listbox: 5, text: 6 };
 
+/** 回転なしのページ座標（y上向き）の矩形 */
+export interface UserRect {
+  left: number;
+  bottom: number;
+  right: number;
+  top: number;
+}
+
+/** 墨消しで取り除いたものの数（文字は数えない） */
+export interface RedactResult {
+  images: number;
+  objects: number;
+  annotations: number;
+}
+
+type Matrix = [number, number, number, number, number, number];
+const IDENTITY_M: Matrix = [1, 0, 0, 1, 0, 0];
+/** m を適用したあとに n を適用する */
+function compose(m: Matrix, n: Matrix): Matrix {
+  const [a, b, c, d, e, f] = m;
+  const [A, B, C, D, E, F] = n;
+  return [a * A + b * C, a * B + b * D, c * A + d * C, c * B + d * D, e * A + f * C + E, e * B + f * D + F];
+}
+function invert(m: Matrix): Matrix {
+  const [a, b, c, d, e, f] = m;
+  const det = a * d - b * c || 1e-12;
+  return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
+}
+const apply = (m: Matrix, x: number, y: number): [number, number] => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+function boundsOfPoints(pts: [number, number][]): UserRect {
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  return { left: Math.min(...xs), bottom: Math.min(...ys), right: Math.max(...xs), top: Math.max(...ys) };
+}
+const overlaps = (a: UserRect, b: UserRect) => a.left < b.right && b.left < a.right && a.bottom < b.top && b.bottom < a.top;
+/** b が a に収まる（少しのはみ出しは許す） */
+const contains = (a: UserRect, b: UserRect) => b.left >= a.left - 0.5 && b.right <= a.right + 0.5 && b.bottom >= a.bottom - 0.5 && b.top <= a.top + 0.5;
+
 /** FPDF_MATCHCASE */
 const MATCH_CASE = 1;
 
@@ -172,6 +211,15 @@ export class PdfiumEngine {
 }
 
 /** FPDF_PAGEOBJ_IMAGE / FPDF_PAGEOBJ_FORM */
+const PAGEOBJ_TEXT = 1;
+/** FPDF_ANNOT_FILEATTACHMENT */
+const ANNOT_FILEATTACHMENT = 17;
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 const PAGEOBJ_IMAGE = 3;
 const PAGEOBJ_FORM = 5;
 /** FPDFBitmap_Gray / BGR / BGRx / BGRA */
@@ -298,20 +346,10 @@ export class PdfDocument {
     return this.withPage(index, (page) => {
       const w = Math.max(1, Math.round(this.m.FPDF_GetPageWidthF(page) * scale));
       const h = Math.max(1, Math.round(this.m.FPDF_GetPageHeightF(page) * scale));
-      const bitmap = this.m.FPDFBitmap_Create(w, h, 1);
-      this.m.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, transparent ? 0 : 0xffffffff);
-      this.m.FPDF_RenderPageBitmap(bitmap, page, 0, 0, w, h, 0, RENDER_FLAGS);
-      const buf = this.m.FPDFBitmap_GetBuffer(bitmap);
-      const stride = this.m.FPDFBitmap_GetStride(bitmap);
-      const rgba = new Uint8Array(w * h * 4);
-      const heap = this.engine._alloc.heap();
-      for (let y = 0; y < h; y++) {
-        rgba.set(heap.subarray(buf + y * stride, buf + y * stride + w * 4), y * w * 4);
-      }
-      this.m.FPDFBitmap_Destroy(bitmap);
-      return { width: w, height: h, rgba };
+      return { width: w, height: h, rgba: this.renderLoaded(page, scale, transparent) };
     });
   }
+
 
   extractText(index: number): string {
     return this.withPage(index, (page) => {
@@ -977,11 +1015,281 @@ export class PdfDocument {
   }
 
   /**
+   * 墨消し：矩形（回転なしのページ座標、y上向き）に重なるものを PDF から取り除き、黒で塗る。
+   * - 文字：重なる文字を削除（フォームXObject の中も）
+   * - 画像：重なる部分の画素を黒で塗りつぶして埋め込み直す（範囲に収まる画像は削除）
+   * - 図形・フォームXObject など：範囲に収まるものは削除（はみ出すものは黒い箱で覆う）
+   * - 注釈・入力欄：範囲に重なるものを削除
+   * 見た目を隠すだけではなく、取り除いたものは保存した PDF に残らない。
+   */
+  redact(index: number, rects: UserRect[]): RedactResult {
+    const result: RedactResult = { images: 0, objects: 0, annotations: 0 };
+    if (!rects.length) return result;
+    const a = this.engine._alloc;
+    this.withPage(index, (page) => {
+      // 文字
+      for (const r of rects) {
+        const ptr = a.malloc(16);
+        new Float32Array(a.heapF32().buffer, ptr, 4).set([r.left, r.top, r.right, r.bottom]);
+        this.m.EPDFText_RedactInRect(page, ptr, true, false);
+        a.free(ptr);
+      }
+      // 画像・図形など。m はこの並びの座標 → ページ座標
+      const pagePtr = a.malloc(4);
+      new Int32Array(a.heap().buffer, pagePtr, 1)[0] = page;
+      const visit = (count: number, get: (i: number) => number, remove: (obj: number) => boolean, m: Matrix) => {
+        const inv = invert(m);
+        // この並びの座標での墨消しの範囲（回転していれば囲む矩形）
+        const local = rects.map((r) => boundsOfPoints([apply(inv, r.left, r.bottom), apply(inv, r.right, r.bottom), apply(inv, r.left, r.top), apply(inv, r.right, r.top)]));
+        for (let i = count - 1; i >= 0; i--) {
+          const obj = get(i);
+          const type = this.m.FPDFPageObj_GetType(obj);
+          if (type === PAGEOBJ_TEXT) continue;
+          const b = this.objBounds(obj);
+          if (!b) continue;
+          const hits = local.filter((r) => overlaps(b, r));
+          if (!hits.length) continue;
+          const inside = hits.some((r) => contains(r, b));
+          if (inside) {
+            if (remove(obj)) {
+              this.m.FPDFPageObj_Destroy(obj);
+              if (type === PAGEOBJ_IMAGE) result.images++;
+              else result.objects++;
+            }
+            continue;
+          }
+          if (type === PAGEOBJ_IMAGE) {
+            if (this.paintImage(obj, hits, pagePtr)) result.images++;
+          } else if (type === PAGEOBJ_FORM) {
+            const fm = this.objMatrix(obj);
+            visit(this.m.FPDFFormObj_CountObjects(obj), (k) => this.m.FPDFFormObj_GetObject(obj, k), (child) => this.m.FPDFFormObj_RemoveObject(obj, child), compose(fm, m));
+          }
+        }
+      };
+      try {
+        visit(this.m.FPDFPage_CountObjects(page), (i) => this.m.FPDFPage_GetObject(page, i), (obj) => this.m.FPDFPage_RemoveObject(page, obj), IDENTITY_M);
+      } finally {
+        a.free(pagePtr);
+      }
+      // 注釈・入力欄
+      for (let i = this.m.FPDFPage_GetAnnotCount(page) - 1; i >= 0; i--) {
+        const annot = this.m.FPDFPage_GetAnnot(page, i);
+        if (!annot) continue;
+        const r = this.annotRect(annot);
+        this.m.FPDFPage_CloseAnnot(annot);
+        const b = { left: Math.min(r.left, r.right), right: Math.max(r.left, r.right), bottom: Math.min(r.top, r.bottom), top: Math.max(r.top, r.bottom) };
+        if (rects.some((x) => overlaps(b, x)) && this.m.FPDFPage_RemoveAnnot(page, i)) result.annotations++;
+      }
+      // 黒い箱
+      const editor = this.makeEditor((obj) => this.m.FPDFPage_InsertObject(page, obj), []);
+      for (const r of rects) {
+        editor.addPath({ segs: [["M", r.left, r.bottom], ["L", r.right, r.bottom], ["L", r.right, r.top], ["L", r.left, r.top], ["Z"]], fill: [0, 0, 0] });
+      }
+      this.m.FPDFPage_GenerateContent(page);
+    });
+    return result;
+  }
+
+  /** 墨消し（範囲は findText と同じ元ページの表示座標：/Rotate を反映、左上原点） */
+  redactDisplay(index: number, rects: TextRect[]): RedactResult {
+    const toDisplay = userToDisplay(this.pageInfo(index));
+    const [ex, ey] = toDisplay(0, 0);
+    const [ax, ay] = toDisplay(1, 0);
+    const [cx, cy] = toDisplay(0, 1);
+    const toUser = invert([ax - ex, ay - ey, cx - ex, cy - ey, ex, ey]);
+    return this.redact(
+      index,
+      rects.map((r) => boundsOfPoints([apply(toUser, r.left, r.top), apply(toUser, r.right, r.bottom)])),
+    );
+  }
+
+  /** 文書に添付されたファイルの数 */
+  attachmentCount(): number {
+    return this.m.FPDFDoc_GetAttachmentCount(this.ptr);
+  }
+
+  /** 添付ファイルの注釈を取り除く。取り除いた数を返す */
+  removeFileAttachmentAnnots(): number {
+    let n = 0;
+    for (let i = 0; i < this.pageCount; i++) {
+      this.withPage(i, (page) => {
+        for (let k = this.m.FPDFPage_GetAnnotCount(page) - 1; k >= 0; k--) {
+          const annot = this.m.FPDFPage_GetAnnot(page, k);
+          if (!annot) continue;
+          const type = this.m.FPDFAnnot_GetSubtype(annot);
+          this.m.FPDFPage_CloseAnnot(annot);
+          if (type === ANNOT_FILEATTACHMENT && this.m.FPDFPage_RemoveAnnot(page, k)) n++;
+        }
+      });
+    }
+    return n;
+  }
+
+  /**
+   * 非表示のレイヤー（オプショナルコンテンツ）にあるページ上のオブジェクトを取り除き、取り除いた数を返す。
+   * probe は同じ中身を別に開いたもの。レイヤーごとにオブジェクトをページの外へ動かして描画が変わらなければ、
+   * 見えていない（非表示の）レイヤーとみなす。フォーム XObject の中の印は見ない。
+   */
+  removeHiddenLayers(probe: PdfDocument): number {
+    let removed = 0;
+    for (let i = 0; i < this.pageCount; i++) {
+      const groups = probe.withPage(i, (page) => probe.layerGroups(page));
+      if (!groups.size) continue;
+      const hidden: number[] = [];
+      const base = probe.render(i, 1).rgba;
+      probe.withPage(i, (page) => {
+        const shift = (this.m.FPDF_GetPageWidthF(page) + this.m.FPDF_GetPageHeightF(page)) * 4;
+        for (const indices of groups.values()) {
+          const move = (d: number) => {
+            for (const k of indices) this.m.FPDFPageObj_Transform(this.m.FPDFPage_GetObject(page, k), 1, 0, 0, 1, d, d);
+          };
+          move(shift);
+          const after = probe.renderLoaded(page, 1);
+          move(-shift);
+          if (sameBytes(base, after)) hidden.push(...indices);
+        }
+      });
+      if (!hidden.length) continue;
+      this.withPage(i, (page) => {
+        for (const k of [...hidden].sort((x, y) => y - x)) {
+          const obj = this.m.FPDFPage_GetObject(page, k);
+          if (obj && this.m.FPDFPage_RemoveObject(page, obj)) {
+            this.m.FPDFPageObj_Destroy(obj);
+            removed++;
+          }
+        }
+        this.m.FPDFPage_GenerateContent(page);
+      });
+    }
+    return removed;
+  }
+
+  /** ページ上のオブジェクトを、属するレイヤー（OC の印の名前）ごとに分ける */
+  private layerGroups(page: number): Map<string, number[]> {
+    const groups = new Map<string, number[]>();
+    const a = this.engine._alloc;
+    const buf = a.malloc(512);
+    const len = a.malloc(4);
+    const text = (ok: boolean) => (ok ? this.m.pdfium.UTF16ToString(buf) : "");
+    try {
+      const n = this.m.FPDFPage_CountObjects(page);
+      for (let i = 0; i < n; i++) {
+        const obj = this.m.FPDFPage_GetObject(page, i);
+        const names: string[] = [];
+        for (let k = 0; k < this.m.FPDFPageObj_CountMarks(obj); k++) {
+          const mark = this.m.FPDFPageObj_GetMark(obj, k);
+          if (text(this.m.FPDFPageObjMark_GetName(mark, buf, 512, len)) !== "OC") continue;
+          names.push(text(this.m.FPDFPageObjMark_GetParamStringValue(mark, "Name", buf, 512, len)) || `#${k}`);
+        }
+        if (!names.length) continue;
+        const key = names.join("/");
+        const list = groups.get(key);
+        if (list) list.push(i);
+        else groups.set(key, [i]);
+      }
+    } finally {
+      a.free(buf);
+      a.free(len);
+    }
+    return groups;
+  }
+
+  /** 読み込んだページを描く（render の中身） */
+  private renderLoaded(page: number, scale: number, transparent = false): Uint8Array {
+    const w = Math.max(1, Math.round(this.m.FPDF_GetPageWidthF(page) * scale));
+    const h = Math.max(1, Math.round(this.m.FPDF_GetPageHeightF(page) * scale));
+    const bitmap = this.m.FPDFBitmap_Create(w, h, 1);
+    this.m.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, transparent ? 0 : 0xffffffff);
+    this.m.FPDF_RenderPageBitmap(bitmap, page, 0, 0, w, h, 0, RENDER_FLAGS);
+    const buf = this.m.FPDFBitmap_GetBuffer(bitmap);
+    const stride = this.m.FPDFBitmap_GetStride(bitmap);
+    const rgba = new Uint8Array(w * h * 4);
+    const heap = this.engine._alloc.heap();
+    for (let y = 0; y < h; y++) rgba.set(heap.subarray(buf + y * stride, buf + y * stride + w * 4), y * w * 4);
+    this.m.FPDFBitmap_Destroy(bitmap);
+    return rgba;
+  }
+
+  /** ページオブジェクトの範囲（その並びの座標） */
+  private objBounds(obj: number): UserRect | null {
+    const a = this.engine._alloc;
+    const p = a.malloc(16);
+    try {
+      if (!this.m.FPDFPageObj_GetBounds(obj, p, p + 4, p + 8, p + 12)) return null;
+      const [left, bottom, right, top] = new Float32Array(a.heapF32().buffer, p, 4);
+      return { left, bottom, right, top };
+    } finally {
+      a.free(p);
+    }
+  }
+
+  private objMatrix(obj: number): Matrix {
+    const a = this.engine._alloc;
+    const p = a.malloc(24);
+    try {
+      if (!this.m.FPDFPageObj_GetMatrix(obj, p)) return IDENTITY_M;
+      const f = new Float32Array(a.heapF32().buffer, p, 6);
+      return [f[0], f[1], f[2], f[3], f[4], f[5]];
+    } finally {
+      a.free(p);
+    }
+  }
+
+  /** 画像の、範囲（画像と同じ並びの座標）に重なる画素を黒にして埋め込み直す */
+  private paintImage(obj: number, rects: UserRect[], pagePtr: number): boolean {
+    const px = this.imagePixels(obj);
+    if (!px) return false;
+    const { width: w, height: h, rgba } = px;
+    // 画像の行列は単位正方形（0〜1、y上向き）→ 並びの座標
+    const inv = invert(this.objMatrix(obj));
+    let painted = false;
+    for (const r of rects) {
+      const u = boundsOfPoints([apply(inv, r.left, r.bottom), apply(inv, r.right, r.bottom), apply(inv, r.left, r.top), apply(inv, r.right, r.top)]);
+      const x0 = Math.max(0, Math.floor(u.left * w));
+      const x1 = Math.min(w, Math.ceil(u.right * w));
+      const y0 = Math.max(0, Math.floor((1 - u.top) * h));
+      const y1 = Math.min(h, Math.ceil((1 - u.bottom) * h));
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i = (y * w + x) * 4;
+          rgba[i] = rgba[i + 1] = rgba[i + 2] = 0;
+          painted = true;
+        }
+      }
+    }
+    if (!painted) return false;
+    const bmp = this.m.FPDFBitmap_CreateEx(w, h, BITMAP_BGR, 0, 0);
+    if (!bmp) return false;
+    try {
+      const buf = this.m.FPDFBitmap_GetBuffer(bmp);
+      const stride = this.m.FPDFBitmap_GetStride(bmp);
+      const heap = this.engine._alloc.heap();
+      for (let y = 0; y < h; y++) {
+        let d = buf + y * stride;
+        for (let x = 0; x < w; x++, d += 3) {
+          const i = (y * w + x) * 4;
+          heap[d] = rgba[i + 2];
+          heap[d + 1] = rgba[i + 1];
+          heap[d + 2] = rgba[i];
+        }
+      }
+      return !!this.m.FPDFImageObj_SetBitmap(pagePtr, 1, obj, bmp);
+    } finally {
+      this.m.FPDFBitmap_Destroy(bmp);
+    }
+  }
+
+  /**
    * 保存時に暗号化する（PDFium の拡張 API）。
    * @param permissions PDF の権限ビット（P値）。既定の -4 はすべて許可
    */
   setEncryption(userPassword: string, ownerPassword: string, permissions = -4): boolean {
     return this.m.EPDF_SetEncryption(this.ptr, userPassword, ownerPassword, permissions);
+  }
+
+  /** 保存時に暗号化しない（パスワードで開いた文書から保護を外す） */
+  removeEncryption(): boolean {
+    return this.m.EPDF_RemoveEncryption(this.ptr);
   }
 
   setTitle(title: string): void {

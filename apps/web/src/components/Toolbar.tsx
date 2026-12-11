@@ -18,9 +18,10 @@ import { openSearch } from "../state/search";
 import { FIELD_TOOL_TYPES, setFieldTool } from "../state/fields";
 import { isAnnotTool, isFieldTool, redo, requestScroll, setViewOptions, undo, useCanRedo, useCanUndo, useDoc, useEditor, type AnnotTool, type FieldTool, type ViewMode } from "../state/store";
 import { flattenAllAnnotations, setTool, showAnnotationList } from "../state/annotations";
+import { applyAllRedactions, clearAllRedactionMarks, setRedactTool } from "../state/redaction";
 import { useRecent } from "../state/recent";
 import { PX_PER_PT_AT_100, zoomStep } from "./Viewer";
-import { pageGeometry } from "@pdf-forge/core";
+import { pageGeometry, redactionCount } from "@pdf-forge/core";
 
 function Btn({
   label,
@@ -249,6 +250,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
   };
 
   const decorations = doc.decorations ?? {};
+  const redactions = redactionCount(doc);
   const recent = useRecent((s) => s.entries);
   const viewMode = useEditor((s) => s.viewMode);
   const dark = useEditor((s) => s.dark);
@@ -265,7 +267,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
     const id = useEditor.getState().activePageId;
     if (id) requestScroll(id);
   };
-  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature" | "compress" | "background") => useEditor.setState({ dialog: { kind } });
+  const openDialog = (kind: "pageNumbers" | "headerFooter" | "watermark" | "docProps" | "split" | "exportImages" | "signature" | "compress" | "background" | "redactSearch" | "sanitize") => useEditor.setState({ dialog: { kind } });
   const target = selCount > 1 ? `${selCount}ページ` : "ページ";
 
   return (
@@ -336,7 +338,22 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
             { label: "圧縮して保存…", onClick: () => openDialog("compress"), testId: "menu-compress" },
           ]}
         />
-        <Btn label="文書の設定" icon={icons.props} onClick={() => openDialog("docProps")} disabled={!hasDoc} testId="doc-props" compact />
+        <Menu
+          label="保護"
+          icon={icons.props}
+          disabled={!hasDoc}
+          pressed={tool === "redact"}
+          testId="protect-menu"
+          compact
+          items={[
+            { label: "文書の設定…", onClick: () => openDialog("docProps"), testId: "doc-props" },
+            { label: "範囲を指定して墨消し", onClick: setRedactTool, checked: tool === "redact", testId: "menu-redact-area" },
+            { label: "検索して墨消し…", onClick: () => openDialog("redactSearch"), testId: "menu-redact-search" },
+            { label: `墨消しを適用${redactions ? `（${redactions}か所）` : ""}…`, onClick: () => void applyAllRedactions(), disabled: !redactions, testId: "menu-redact-apply" },
+            { label: "墨消しの範囲をすべて外す", onClick: clearAllRedactionMarks, disabled: !redactions, testId: "menu-redact-clear" },
+            { label: "情報を削除して保存…", onClick: () => openDialog("sanitize"), testId: "menu-sanitize" },
+          ]}
+        />
       </Group>
       <Group label="書き込み">
         <Btn

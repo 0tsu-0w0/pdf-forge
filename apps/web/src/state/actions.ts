@@ -40,10 +40,11 @@ import {
 import { registerImageUrl } from "../lib/image-urls";
 import { forgetSources, pdf } from "../lib/pdf-client";
 import type { ImageExportOptions, Packed } from "../worker/pdf.worker";
-import type { CompressionLevel } from "@pdf-forge/engine";
+import type { CompressionLevel, SanitizeOptions } from "@pdf-forge/engine";
 import * as Comlink from "comlink";
 import { platform, type PickedFile } from "../platform";
 import { readRecent, forgetRecent, rememberFile, type RecentEntry } from "./recent";
+import { ensureRedactionsApplied } from "./redaction";
 import {
   askPassword,
   commit,
@@ -609,6 +610,7 @@ async function savePacked(r: Packed, task: BusyTask, what: string) {
 
 /** ページを画像として書き出す（複数なら ZIP） */
 export async function exportImages(opts: Omit<ImageExportOptions, "baseName">) {
+  if (!(await ensureRedactionsApplied())) return;
   const s = useEditor.getState();
   await withBusy(
     "画像に書き出しています…",
@@ -624,6 +626,7 @@ export async function exportImages(opts: Omit<ImageExportOptions, "baseName">) {
 
 /** ページの組ごとの PDF に分けて書き出す（ZIP） */
 export async function splitDocumentToFiles(parts: number[][]) {
+  if (!(await ensureRedactionsApplied())) return;
   const s = useEditor.getState();
   await withBusy(
     "分割しています…",
@@ -636,6 +639,7 @@ export async function splitDocumentToFiles(parts: number[][]) {
 }
 
 export async function save() {
+  if (!(await ensureRedactionsApplied())) return;
   const s = useEditor.getState();
   if (!s.history.present.pages.length) return;
   if (!s.saveTarget || !platform.canOverwrite) return saveAs();
@@ -654,6 +658,7 @@ export async function save() {
 }
 
 export async function saveAs() {
+  if (!(await ensureRedactionsApplied())) return;
   const s = useEditor.getState();
   const doc = s.history.present;
   if (!doc.pages.length) return;
@@ -686,6 +691,7 @@ export function formatBytes(n: number): string {
 
 /** 圧縮して、別のファイルとして保存する（今の文書の保存先・保存状態は変えない） */
 export async function compressAndSave(level: CompressionLevel) {
+  if (!(await ensureRedactionsApplied())) return;
   const s = useEditor.getState();
   const doc = s.history.present;
   if (!doc.pages.length) return;
@@ -708,10 +714,37 @@ export async function compressAndSave(level: CompressionLevel) {
   );
 }
 
+/** 情報を取り除いて、別のファイルとして保存する（今の文書の保存先・保存状態は変えない） */
+export async function sanitizeAndSave(opts: SanitizeOptions) {
+  if (!(await ensureRedactionsApplied())) return;
+  const s = useEditor.getState();
+  const doc = s.history.present;
+  if (!doc.pages.length) return;
+  await withBusy(
+    "情報を削除しています…",
+    async (task) => {
+      const r = await cancellableExport(task, (p) => pdf.sanitize(doc, { title: s.fileName, decorationContext: decorationContext() }, opts, p));
+      task.lock();
+      const saved = await platform.saveAs(r.bytes, `${s.fileName || "document"}_情報削除.pdf`);
+      if (!saved) return;
+      const { scripts, metadata, attachments, hiddenObjects } = r.report;
+      const parts = [
+        opts.metadata && (metadata ? "メタデータ" : ""),
+        hiddenObjects && `非表示のレイヤー（${hiddenObjects}個）`,
+        attachments && `添付ファイル（${attachments}個）`,
+        scripts && `JavaScript（${scripts}個）`,
+      ].filter(Boolean);
+      toast(parts.length ? `${parts.join("・")}を削除して保存しました` : "削除するものはありませんでした。そのまま保存しました");
+    },
+    { cancellable: true },
+  );
+}
+
 /** 選択中のページだけを新しいPDFとして保存 */
 export async function extractSelected() {
   const ids = targetPageIds();
   if (!ids.length) return toast("抜き出すページを選んでください", "error");
+  if (!(await ensureRedactionsApplied())) return;
   const s = useEditor.getState();
   await withBusy(
     "書き出しています…",

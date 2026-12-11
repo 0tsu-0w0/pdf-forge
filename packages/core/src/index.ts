@@ -9,4 +9,5 @@ export * from "./outline";
 export * from "./annotations";
 export * from "./forms";
 export * from "./stamps";
+export * from "./redaction";
 export * from "./blank";
