@@ -27,6 +27,10 @@ import {
   sanitizePdf,
   type SanitizeOptions,
   type SanitizeReport,
+  loadPkcs12,
+  signPdf,
+  verifyPdfSignatures,
+  type SignatureInfo,
   type TextRect,
 } from "@pdf-forge/engine";
 import pdfiumWasmUrl from "@embedpdf/pdfium/pdfium.wasm?url";
@@ -67,6 +71,8 @@ export interface OpenedSource {
   /** パスワードで保護されていたか */
   encrypted: boolean;
   metadata: DocumentMetadata;
+  /** 電子署名がありそうか */
+  signed?: boolean;
 }
 
 export type OpenResult = ({ ok: true } & OpenedSource) | { ok: false; reason: "password" | "invalid"; message: string };
@@ -79,6 +85,26 @@ export interface ExportRequest {
 export interface SanitizeResult {
   bytes: Uint8Array;
   report: SanitizeReport;
+}
+
+export type SignatureCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
+
+export interface SignRequest {
+  /** 見える署名を置くページ（文書の何ページ目か、0 始まり）と位置。null なら見えない署名 */
+  visible: { page: number; corner: SignatureCorner } | null;
+  reason?: string;
+  location?: string;
+}
+
+/** バイト列に "/ByteRange" があるか（電子署名がありそうか） */
+function hasByteRange(b: Uint8Array): boolean {
+  const pat = [47, 66, 121, 116, 101, 82, 97, 110, 103, 101];
+  outer: for (let i = 0; i + pat.length <= b.length; i++) {
+    if (b[i] !== 47) continue;
+    for (let k = 1; k < pat.length; k++) if (b[i + k] !== pat[k]) continue outer;
+    return true;
+  }
+  return false;
 }
 
 export interface CompressResult {
@@ -210,7 +236,13 @@ const api = {
       // 壊れたフォームは無視する（入力できないだけ）
     }
     if (fields.length) formSources.add(id);
-    return { ok: true, source: { id, name, pageCount: pages.length, pages, outline, ...(fields.length ? { fields } : {}) }, encrypted: doc.isEncrypted, metadata };
+    return {
+      ok: true,
+      source: { id, name, pageCount: pages.length, pages, outline, ...(fields.length ? { fields } : {}) },
+      encrypted: doc.isEncrypted,
+      metadata,
+      signed: hasByteRange(bytes),
+    };
   },
 
   /**
@@ -434,6 +466,65 @@ const api = {
       );
       const result: SanitizeResult = { bytes: r.bytes, report: { ...r.report, hiddenObjects } };
       return Comlink.transfer(result, [r.bytes.buffer as ArrayBuffer]);
+    });
+  },
+
+  /**
+   * 証明書（PKCS#12）で署名して書き出す（S-04）。書き出した PDF の後ろに署名を追記する。
+   * パスワード保護とは一緒に使えない（画面側で止める）
+   */
+  async sign(state: DocumentState, req: ExportRequest, p12: Uint8Array, password: string, opts: SignRequest, onProgress?: Progress): Promise<Uint8Array> {
+    const id = loadPkcs12(p12, password);
+    return exclusive(onProgress, async (signal) => {
+      const e = await engine();
+      const plain = await exportPdf(state, req, signal, onProgress, { security: null });
+      const doc = e.open(plain);
+      let base: Uint8Array;
+      let rect: { left: number; bottom: number; right: number; top: number } | null = null;
+      const pageIndex = opts.visible?.page ?? 0;
+      try {
+        if (opts.visible) {
+          const { width, height } = doc.pageSize(pageIndex);
+          const w = Math.min(220, width - 48);
+          const h = 64;
+          const left = opts.visible.corner.endsWith("left") ? 24 : width - 24 - w;
+          const top = opts.visible.corner.startsWith("top") ? 24 : height - 24 - h;
+          const display = { left, top, right: left + w, bottom: top + h };
+          const when = new Date().toLocaleString("ja-JP", { dateStyle: "medium", timeStyle: "short" });
+          const lines = [`電子署名：${id.name}`, `日時：${when}`, ...(opts.reason ? [`理由：${opts.reason}`] : [])];
+          const f = await font();
+          const fontHandle = doc.loadFont(f.subsetter.subset(f.bytes, lines.join("")));
+          doc.drawSignatureAppearance(pageIndex, display, lines, fontHandle);
+          rect = doc.displayRectToUser(pageIndex, display);
+        }
+        base = doc.save();
+      } finally {
+        doc.close();
+      }
+      // 保存したファイルでのページのオブジェクト番号
+      const saved = e.open(base);
+      let pageObject: number;
+      try {
+        pageObject = saved.pageObjectNumber(pageIndex);
+      } finally {
+        saved.close();
+      }
+      const bytes = signPdf(base, id, { pageObject, rect, reason: opts.reason, location: opts.location });
+      return Comlink.transfer(bytes, [bytes.buffer as ArrayBuffer]);
+    });
+  },
+
+  /** 証明書のファイルを読んで、署名者の名前と有効期間を返す（パスワード違いなどはエラー） */
+  async inspectPkcs12(p12: Uint8Array, password: string): Promise<{ name: string; notBefore: Date; notAfter: Date }> {
+    const id = loadPkcs12(p12, password);
+    return { name: id.name, notBefore: id.notBefore, notAfter: id.notAfter };
+  },
+
+  /** 元ファイルの電子署名を確かめる */
+  async verifySignatures(sourceIds: string[]): Promise<{ sourceId: string; signatures: SignatureInfo[] }[]> {
+    return sourceIds.map((sourceId) => {
+      const src = sources.get(sourceId);
+      return { sourceId, signatures: src && hasByteRange(src.bytes) ? verifyPdfSignatures(src.bytes) : [] };
     });
   },
 

@@ -39,7 +39,7 @@ import {
 } from "@pdf-forge/core";
 import { registerImageUrl } from "../lib/image-urls";
 import { forgetSources, pdf } from "../lib/pdf-client";
-import type { ImageExportOptions, Packed } from "../worker/pdf.worker";
+import type { ImageExportOptions, Packed, SignRequest } from "../worker/pdf.worker";
 import type { CompressionLevel, SanitizeOptions } from "@pdf-forge/engine";
 import * as Comlink from "comlink";
 import { platform, type PickedFile } from "../platform";
@@ -143,6 +143,7 @@ async function openPdf(file: PickedFile) {
     const r = await pdf.openSource(file.bytes, file.name, password);
     if (r.ok) {
       useEditor.setState((s) => ({ sources: { ...s.sources, [r.source.id]: r.source } }));
+      if (r.signed) toast(`「${file.name}」には電子署名があります。「文書のツール」の「電子署名を確かめる」で確認できます（編集して保存したファイルでは署名は無効になります）`);
       return { source: r.source, encrypted: r.encrypted, metadata: r.metadata, password: password ?? "" };
     }
     if (r.reason !== "password") throw new Error(`${file.name}：${r.message}`);
@@ -709,6 +710,27 @@ export async function compressAndSave(level: CompressionLevel) {
           ? `圧縮して保存しました：${formatBytes(r.before)} → ${formatBytes(after)}（${rate}% 削減）`
           : `これ以上小さくできませんでした（${formatBytes(after)}）。そのまま保存しました`,
       );
+    },
+    { cancellable: true },
+  );
+}
+
+/** 証明書で電子署名して、別のファイルとして保存する（今の文書は変えない） */
+export async function signAndSave(p12: Uint8Array, password: string, opts: SignRequest) {
+  if (!(await ensureRedactionsApplied())) return;
+  const s = useEditor.getState();
+  const doc = s.history.present;
+  if (!doc.pages.length) return;
+  if (doc.security && (doc.security.userPassword || doc.security.ownerPassword)) {
+    return toast("パスワード保護を設定した文書には電子署名できません。「文書の設定」で保護を外してください", "error");
+  }
+  await withBusy(
+    "電子署名しています…",
+    async (task) => {
+      const bytes = await cancellableExport(task, (p) => pdf.sign(doc, { title: s.fileName, decorationContext: decorationContext() }, p12, password, opts, p));
+      task.lock();
+      const saved = await platform.saveAs(bytes, `${s.fileName || "document"}_署名.pdf`);
+      if (saved) toast("電子署名して保存しました。署名したあとに編集すると署名は無効になるので、署名は最後に行ってください");
     },
     { cancellable: true },
   );

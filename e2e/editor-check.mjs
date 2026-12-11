@@ -9,7 +9,7 @@
  * 画面写真と保存した PDF は e2e/out に残る。
  */
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -688,6 +688,45 @@ try {
   const [oDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("save").click()]);
   const oText = [await lineCount(new Uint8Array(readFileSync(await oDl.path())), 1), await lineCount(new Uint8Array(readFileSync(await oDl.path())), 2)];
   check(oText[0].includes("合計金額") && oText[0].includes("Invoice") && oText[1].includes("議事録"), `読み取った文字が保存した PDF に入る（${oText[0].slice(0, 20)}…）`);
+
+  // 証明書で電子署名し、署名した PDF を開き直して確かめる
+  const forge = createRequire(join(root, "packages/engine/package.json"))("node-forge");
+  const keys = forge.pki.rsa.generateKeyPair(2048);
+  const cert = forge.pki.createCertificate();
+  cert.publicKey = keys.publicKey;
+  cert.serialNumber = "01";
+  cert.validity.notBefore = new Date(Date.now() - 86400000);
+  cert.validity.notAfter = new Date(Date.now() + 365 * 86400000);
+  const certAttrs = [{ name: "commonName", value: "E2E Signer" }];
+  cert.setSubject(certAttrs);
+  cert.setIssuer(certAttrs);
+  cert.sign(keys.privateKey, forge.md.sha256.create());
+  const p12 = Buffer.from(forge.asn1.toDer(forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], "secret", { algorithm: "aes256" })).getBytes(), "binary");
+  await page.getByTestId("protect-menu").click();
+  await page.getByTestId("menu-cert-sign").click();
+  await page.getByTestId("certsign-file").setInputFiles({ name: "e2e.p12", mimeType: "application/x-pkcs12", buffer: p12 });
+  await page.getByTestId("certsign-password").fill("wrong");
+  await page.getByTestId("certsign-ok").click();
+  await page.getByTestId("certsign-error").waitFor();
+  check(true, "証明書のパスワードが違うとダイアログに表示する");
+  await page.getByTestId("certsign-password").fill("secret");
+  await page.locator(".modal").getByPlaceholder("例：承認しました").fill("E2E の確認");
+  await shot("14-cert-sign");
+  const [gDl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByTestId("certsign-ok").click()]);
+  const signed = readFileSync(await gDl.path());
+  writeFileSync(join(out, "signed.pdf"), signed);
+  check(signed.includes("/ByteRange") && signed.includes("adbe.pkcs7.detached"), `電子署名した PDF を保存する（${signed.length} バイト）`);
+  const [chooserG] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("open").click()]);
+  await chooserG.setFiles([{ name: "signed.pdf", mimeType: "application/pdf", buffer: signed }]);
+  await pageCount(2);
+  await page.getByTestId("protect-menu").click();
+  await page.getByTestId("menu-verify-signatures").click();
+  const item = page.getByTestId("verify-item").first();
+  await item.waitFor({ timeout: 30000 });
+  const itemText = await item.innerText();
+  check(itemText.includes("署名は有効です") && itemText.includes("E2E Signer") && itemText.includes("E2E の確認"), "署名した PDF を開いて署名が有効だと確かめる");
+  await shot("15-verify-signatures");
+  await page.keyboard.press("Escape");
 
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {

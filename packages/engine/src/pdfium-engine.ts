@@ -1110,6 +1110,45 @@ export class PdfDocument {
     return invert([ax - ex, ay - ey, cx - ex, cy - ey, ex, ey]);
   }
 
+  /** ページのオブジェクト番号（保存したファイルでの番号。電子署名の追記で使う） */
+  pageObjectNumber(index: number): number {
+    return this.m.EPDFDoc_GetPageObjectNumberByIndex(this.ptr, index);
+  }
+
+  /**
+   * 見える電子署名の見た目（枠と文字）をページに描く。rect は表示座標（/Rotate を反映、左上原点）。
+   * 文字は枠の幅に収まる大きさにする
+   */
+  drawSignatureAppearance(index: number, rect: TextRect, lines: string[], font: number): void {
+    const toUser = this.displayToUser(index);
+    const pt = (x: number, y: number) => apply(toUser, x, y);
+    const w = rect.right - rect.left;
+    const h = rect.bottom - rect.top;
+    const pad = 6;
+    const size = Math.min(
+      (h - pad * 2) / (lines.length * 1.3),
+      ...lines.map((l) => {
+        const m = this.measureText(font, l, 10);
+        return m > 0 ? ((w - pad * 2) / m) * 10 : 99;
+      }),
+      12,
+    );
+    this.editPage(index, (e) => {
+      const [a, b, c, d] = [pt(rect.left, rect.top), pt(rect.right, rect.top), pt(rect.right, rect.bottom), pt(rect.left, rect.bottom)];
+      e.addPath({ segs: [["M", ...a], ["L", ...b], ["L", ...c], ["L", ...d], ["Z"]], stroke: { rgb: [30, 64, 175], width: 1 }, fill: [239, 246, 255] });
+      lines.forEach((l, i) => {
+        const baseline = rect.top + pad + size * (1.3 * i + 1);
+        e.addText(font, l, size, compose([1, 0, 0, -1, rect.left + pad, baseline], toUser) as PdfMatrix, i === 0 ? [30, 64, 175] : [55, 65, 81]);
+      });
+    });
+  }
+
+  /** 表示座標（/Rotate を反映、左上原点）の矩形 → ページ座標（y 上向き）の矩形 */
+  displayRectToUser(index: number, r: TextRect): UserRect {
+    const m = this.displayToUser(index);
+    return boundsOfPoints([apply(m, r.left, r.top), apply(m, r.right, r.bottom)]);
+  }
+
   /**
    * 見えない文字の層を付ける（OCR の結果）。行ごとに、範囲（表示座標）の幅に合わせて横に伸縮した透明な文字を置く。
    * 置いた行の数を返す
