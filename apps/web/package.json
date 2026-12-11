@@ -19,11 +19,15 @@
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-fs": "^2.8.0",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@tesseract.js-data/jpn": "1.0.0",
     "comlink": "^4.4.2",
     "fflate": "^0.8.4",
     "harfbuzzjs": "^1.6.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "tesseract.js": "7.0.0",
+    "tesseract.js-core": "6.1.2",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

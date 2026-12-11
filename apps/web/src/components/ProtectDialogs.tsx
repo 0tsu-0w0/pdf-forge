@@ -1,8 +1,11 @@
-/** 墨消し（検索）と情報の削除のダイアログ */
+/** 墨消し（検索）・情報の削除・OCR のダイアログ */
 import { useState } from "react";
 import type { SanitizeOptions } from "@pdf-forge/engine";
 import { sanitizeAndSave } from "../state/actions";
 import { markSearchMatches } from "../state/redaction";
+import { runOcr } from "../state/ocr";
+import type { OcrLanguage } from "../lib/ocr";
+import { TargetFieldset, useTargetPages } from "./TargetPages";
 import { toast, useEditor } from "../state/store";
 import { Modal } from "./Dialogs";
 
@@ -90,6 +93,46 @@ export function SanitizeDialog() {
           </label>
         ))}
       </div>
+    </Modal>
+  );
+}
+
+export function OcrDialog() {
+  const t = useTargetPages();
+  const [lang, setLang] = useState<OcrLanguage>("jpn+eng");
+  const [skipText, setSkipText] = useState(true);
+  const submit = () => {
+    if (t.error || !t.ids.length) return;
+    close();
+    void runOcr(t.ids, { lang, skipText });
+  };
+  return (
+    <Modal
+      title="文字を読み取る（OCR）"
+      onClose={close}
+      footer={
+        <>
+          <span className="spacer" />
+          <button onClick={close}>キャンセル</button>
+          <button className="primary" onClick={submit} disabled={!!t.error || !t.ids.length} data-testid="ocr-ok">
+            読み取る
+          </button>
+        </>
+      }
+    >
+      <p className="hint">スキャンした PDF などの文字を読み取り、見えない文字の層をページに付けます。見た目は変わらず、検索や文字のコピーができるようになります。1ページに数秒〜十数秒かかります。</p>
+      <TargetFieldset t={t} />
+      <label className="field">
+        言語
+        <select value={lang} onChange={(e) => setLang(e.target.value as OcrLanguage)} data-testid="ocr-lang">
+          <option value="jpn+eng">日本語と英語</option>
+          <option value="eng">英語だけ</option>
+        </select>
+      </label>
+      <label className="field-row">
+        <input type="checkbox" checked={skipText} onChange={(e) => setSkipText(e.target.checked)} data-testid="ocr-skip-text" />
+        文字がすでにあるページは飛ばす
+      </label>
     </Modal>
   );
 }

@@ -69,9 +69,6 @@ function boxOf(m: Matrix, r: AnnotRect): AnnotRect {
 export function applyRedactionState(state: DocumentState, replacements: ReadonlyMap<string, string>): DocumentState {
   const pages = state.pages.map((p): PageRef => {
     let next = p;
-    if (p.content.kind === "pdf" && replacements.has(p.content.sourceId)) {
-      next = { ...next, content: { ...p.content, sourceId: replacements.get(p.content.sourceId)! } };
-    }
     const marks = p.redactions ?? [];
     if (marks.length) {
       const m = contentToDisplayMatrix(p);
@@ -86,9 +83,18 @@ export function applyRedactionState(state: DocumentState, replacements: Readonly
     }
     return next;
   });
-  let formValues = state.formValues;
-  if (formValues) {
-    formValues = Object.fromEntries(Object.entries(formValues).map(([id, v]) => [replacements.get(id) ?? id, v]));
-  }
+  return replaceSources({ ...state, pages }, replacements);
+}
+
+/**
+ * 元ファイルを差し替える（墨消し・OCR で作った写しへ）。replacements は元の id → 写しの id。
+ * そのファイルを使うページすべてと、フォームの入力値の付け替え先を変える
+ */
+export function replaceSources(state: DocumentState, replacements: ReadonlyMap<string, string>): DocumentState {
+  if (!replacements.size) return state;
+  const pages = state.pages.map((p): PageRef =>
+    p.content.kind === "pdf" && replacements.has(p.content.sourceId) ? { ...p, content: { ...p.content, sourceId: replacements.get(p.content.sourceId)! } } : p,
+  );
+  const formValues = state.formValues && Object.fromEntries(Object.entries(state.formValues).map(([id, v]) => [replacements.get(id) ?? id, v]));
   return { ...state, pages, ...(formValues ? { formValues } : {}) };
 }

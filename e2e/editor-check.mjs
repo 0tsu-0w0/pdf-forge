@@ -670,6 +670,25 @@ try {
   check(!zInfo.Title && !zInfo.Author && !/ReportLab/i.test(zInfo.Producer ?? "") && zDoc.numPages === 3, `情報を削除して保存する（Producer: ${zInfo.Producer ?? "なし"}）`);
   await zDoc.cleanup();
 
+  // OCR：文字のない（画像だけの）PDF の文字を読み取り、検索・保存できるようにする
+  const [chooserO] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("open").click()]);
+  await chooserO.setFiles([join(fixtures, "scan-2.pdf")]);
+  await pageCount(2);
+  await page.getByTestId("protect-menu").click();
+  await page.getByTestId("menu-ocr").click();
+  await page.locator(".modal input[type=radio]").first().check();
+  await page.getByTestId("ocr-ok").click();
+  await page.getByText(/ページの文字を読み取りました/).waitFor({ timeout: 180000 });
+  await page.keyboard.press("Control+f");
+  await page.keyboard.type("合計金額");
+  await page.keyboard.press("Enter");
+  await page.locator(".search-hit").first().waitFor();
+  await shot("13-ocr-search");
+  await page.keyboard.press("Escape");
+  const [oDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("save").click()]);
+  const oText = [await lineCount(new Uint8Array(readFileSync(await oDl.path())), 1), await lineCount(new Uint8Array(readFileSync(await oDl.path())), 2)];
+  check(oText[0].includes("合計金額") && oText[0].includes("Invoice") && oText[1].includes("議事録"), `読み取った文字が保存した PDF に入る（${oText[0].slice(0, 20)}…）`);
+
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {
   failed = true;

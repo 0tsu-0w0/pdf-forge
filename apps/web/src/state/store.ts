@@ -86,6 +86,7 @@ export type Dialog =
   | { kind: "stamp" }
   | { kind: "redactSearch" }
   | { kind: "sanitize" }
+  | { kind: "ocr" }
   | { kind: "password"; fileName: string; retry: boolean; resolve: (pw: string | null) => void }
   | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void }
   | ({ kind: "files"; resolve: (r: FilesResult | null) => void } & FilesRequest);

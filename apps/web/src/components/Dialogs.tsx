@@ -20,7 +20,7 @@ import { CropDialog } from "./CropDialog";
 import { DocPropsDialog } from "./DocPropsDialog";
 import { CompressDialog, ExportImagesDialog, SplitDialog } from "./ExportDialogs";
 import { FilesDialog } from "./FilesDialog";
-import { RedactSearchDialog, SanitizeDialog } from "./ProtectDialogs";
+import { OcrDialog, RedactSearchDialog, SanitizeDialog } from "./ProtectDialogs";
 import { TargetFieldset, useTargetPages } from "./TargetPages";
 import { PageFrame } from "./PageFrame";
 
@@ -89,6 +89,8 @@ export function Dialogs() {
       return <RedactSearchDialog />;
     case "sanitize":
       return <SanitizeDialog />;
+    case "ocr":
+      return <OcrDialog />;
     case "docProps":
       return <DocPropsDialog onClose={close} />;
     case "files":
