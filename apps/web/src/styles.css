@@ -609,6 +609,7 @@ button.big small {
   color: #fff;
   padding: 10px 12px 10px 16px;
   border-radius: var(--radius);
+  white-space: pre-line;
   box-shadow: var(--shadow);
   max-width: 420px;
 }

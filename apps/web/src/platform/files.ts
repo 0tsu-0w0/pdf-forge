@@ -8,6 +8,10 @@ export function mimeFromName(name: string): string {
   );
 }
 
+/** PDF に変換して開ける Office 文書などの拡張子（デスクトップ版で、Office か LibreOffice を使う） */
+export const OFFICE_EXTENSIONS = ["doc", "docx", "docm", "dot", "dotx", "rtf", "odt", "txt", "xls", "xlsx", "xlsm", "xlsb", "csv", "ods", "ppt", "pptx", "pptm", "pps", "ppsx", "odp"];
+export const isOfficeName = (name: string) => OFFICE_EXTENSIONS.includes(name.toLowerCase().split(".").pop() ?? "");
+
 export async function readDroppedFiles(list: FileList | File[]): Promise<PickedFile[]> {
   return Promise.all(
     [...list].map(async (f) => ({
