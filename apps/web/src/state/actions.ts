@@ -39,7 +39,7 @@ import {
 } from "@pdf-forge/core";
 import { registerImageUrl } from "../lib/image-urls";
 import { forgetSources, pdf } from "../lib/pdf-client";
-import type { ImageExportOptions, Packed, SignRequest } from "../worker/pdf.worker";
+import type { ImageExportOptions, OfficeExportKind, Packed, SignRequest } from "../worker/pdf.worker";
 import type { CompressionLevel, SanitizeOptions } from "@pdf-forge/engine";
 import * as Comlink from "comlink";
 import { isOfficeName, platform, type PickedFile } from "../platform";
@@ -647,18 +647,25 @@ export async function exportImages(opts: Omit<ImageExportOptions, "baseName">) {
   );
 }
 
-/** Word（.docx）に書き出す */
-export async function exportWord() {
+const OFFICE_EXPORT: Record<OfficeExportKind, { label: string; done: string }> = {
+  docx: { label: "Word", done: "Word 文書に書き出しました。レイアウトは近いものになります（入力欄・注釈の操作は引き継ぎません）" },
+  xlsx: { label: "Excel", done: "Excel に書き出しました。ページごとのシートに、文字を表の形で入れています（罫線・書式は引き継ぎません）" },
+  pptx: { label: "PowerPoint", done: "PowerPoint に書き出しました。ページの画像の上に、編集できる文字を置いています" },
+};
+
+/** Word・Excel・PowerPoint に書き出す */
+export async function exportOffice(kind: OfficeExportKind) {
   if (!(await ensureRedactionsApplied())) return;
   const s = useEditor.getState();
   if (!s.history.present.pages.length) return;
+  const { label, done } = OFFICE_EXPORT[kind];
   await withBusy(
-    "Word に書き出しています…",
+    `${label} に書き出しています…`,
     async (task) => {
-      const bytes = await cancellableExport(task, (p) => pdf.exportWord(s.history.present, { title: s.fileName, decorationContext: decorationContext() }, p));
+      const bytes = await cancellableExport(task, (p) => pdf.exportOffice(kind, s.history.present, { title: s.fileName, decorationContext: decorationContext() }, p));
       task.lock();
-      const saved = await platform.saveAs(bytes, `${baseFileName()}.docx`, "docx");
-      if (saved) toast("Word 文書に書き出しました。レイアウトは近いものになります（入力欄・注釈の操作は引き継ぎません）");
+      const saved = await platform.saveAs(bytes, `${baseFileName()}.${kind}`, kind);
+      if (saved) toast(done);
     },
     { cancellable: true },
   );

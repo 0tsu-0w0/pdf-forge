@@ -150,7 +150,7 @@ Acrobat の全機能の再現は目指さず、利用頻度の高い操作を確
 | C-04 | メタデータ編集 | タイトル・作成者・件名・キーワードを編集 | P1 |
 | C-05 | しおり編集 | しおりの追加・削除・名前変更・並べ替え | P2 |
 | C-06 | OCR | スキャンPDFに透明テキスト層を付けて検索・コピー可能にする（日本語・英語） | P2 |
-| C-07 | Office 変換 | Word/Excel/PowerPoint との相互変換（ローカル処理では困難なため、方式は別途検討）。PDF → Word（.docx）と、デスクトップ版の Office → PDF（PC の Microsoft Office か LibreOffice を使う）を実装。Excel・PowerPoint への書き出しは未対応 | P2 |
+| C-07 | Office 変換 | Word/Excel/PowerPoint との相互変換（ローカル処理では困難なため、方式は別途検討）。PDF → Word（.docx）と、デスクトップ版の Office → PDF（PC の Microsoft Office か LibreOffice を使う）を実装。Excel（.xlsx）・PowerPoint（.pptx）への書き出しも実装 | P2 |
 | C-08 | 既存テキストの直接編集 | PDF内の既存文字を書き換える（フォント埋め込み状況に依存し難易度が高い） | P2 |
 
 ### 3.10 共通操作

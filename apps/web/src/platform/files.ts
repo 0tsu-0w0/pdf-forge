@@ -24,11 +24,13 @@ export async function readDroppedFiles(list: FileList | File[]): Promise<PickedF
 }
 
 /** 保存するファイルの種類 */
-export type FileKind = "pdf" | "png" | "jpeg" | "zip" | "docx";
+export type FileKind = "pdf" | "png" | "jpeg" | "zip" | "docx" | "xlsx" | "pptx";
 export const FILE_KINDS: Record<FileKind, { description: string; mime: string; extensions: string[] }> = {
   pdf: { description: "PDF", mime: "application/pdf", extensions: ["pdf"] },
   png: { description: "PNG 画像", mime: "image/png", extensions: ["png"] },
   jpeg: { description: "JPEG 画像", mime: "image/jpeg", extensions: ["jpg", "jpeg"] },
   zip: { description: "ZIP ファイル", mime: "application/zip", extensions: ["zip"] },
   docx: { description: "Word 文書", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", extensions: ["docx"] },
+  xlsx: { description: "Excel ブック", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", extensions: ["xlsx"] },
+  pptx: { description: "PowerPoint プレゼンテーション", mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", extensions: ["pptx"] },
 };
