@@ -10,6 +10,7 @@
   "dependencies": {
     "@embedpdf/pdfium": "2.15.1",
     "@pdf-forge/core": "workspace:*",
+    "fflate": "^0.8.4",
     "node-forge": "1.4.4"
   },
   "scripts": {

@@ -100,6 +100,21 @@ export interface FieldSpec {
 const FIELD_TYPE_CODES: Record<FieldSpec["type"], number> = { checkbox: 2, combobox: 4, listbox: 5, text: 6 };
 
 /** 回転なしのページ座標（y上向き）の矩形 */
+/** ページの文字の行のまとまり（文字の直接編集の単位） */
+export interface TextBlock {
+  /** ページ直下のオブジェクトの番号（replaceTextBlock に渡す）。フォームXObject の中の行は空 */
+  objects: number[];
+  text: string;
+  /** 表示座標（/Rotate を反映、左上原点） */
+  rect: TextRect;
+  /** 実際の大きさ（pt） */
+  fontSize: number;
+  color: [number, number, number];
+  /** 元の書体の名前（サブセットの接頭辞は除く） */
+  fontName: string;
+  embedded: boolean;
+}
+
 export interface UserRect {
   left: number;
   bottom: number;
@@ -1108,6 +1123,188 @@ export class PdfDocument {
     const [ax, ay] = toDisplay(1, 0);
     const [cx, cy] = toDisplay(0, 1);
     return invert([ax - ex, ay - ey, cx - ex, cy - ey, ex, ey]);
+  }
+
+  /**
+   * ページにある文字を、行のまとまり（同じベースライン・大きさ・色で続くテキストオブジェクト）ごとに返す。
+   * 範囲は表示座標（/Rotate を反映、左上原点）。見えない文字（OCR の層など）は対象外。
+   * フォームXObject の中の文字は nested のときだけ含める（その行の objects は空で、書き換えには使えない）
+   */
+  textBlocks(index: number, { nested = false }: { nested?: boolean } = {}): TextBlock[] {
+    const toDisplay = userToDisplay(this.pageInfo(index));
+    const a = this.engine._alloc;
+    return this.withPage(index, (page) => {
+      const tp = this.m.FPDFText_LoadPage(page);
+      const buf = a.malloc(32);
+      type Run = { i: number; text: string; size: number; color: [number, number, number]; u: [number, number]; e: number; f: number; b: UserRect; font: string; embedded: boolean };
+      const runs: Run[] = [];
+      // fm はこの並びの座標 → ページ座標。nested ならフォームXObject の中も見る（その行は編集には使えない：objects は空）
+      const visit = (count: number, get: (i: number) => number, fm: Matrix, top: boolean) => {
+        for (let i = 0; i < count; i++) {
+          const obj = get(i);
+          const type = this.m.FPDFPageObj_GetType(obj);
+          if (type === PAGEOBJ_FORM && nested) {
+            visit(this.m.FPDFFormObj_CountObjects(obj), (k) => this.m.FPDFFormObj_GetObject(obj, k), compose(this.objMatrix(obj), fm), false);
+            continue;
+          }
+          if (type !== PAGEOBJ_TEXT || this.m.FPDFTextObj_GetTextRenderMode(obj) === TEXT_RENDER_INVISIBLE) continue;
+          const len = this.m.FPDFTextObj_GetText(obj, tp, 0, 0);
+          if (len <= 2) continue;
+          const tptr = a.malloc(len);
+          this.m.FPDFTextObj_GetText(obj, tp, tptr, len);
+          const text = this.m.pdfium.UTF16ToString(tptr);
+          a.free(tptr);
+          if (!text.trim()) continue;
+          const lb = this.objBounds(obj);
+          if (!lb || !this.m.FPDFTextObj_GetFontSize(obj, buf)) continue;
+          const b = top ? lb : boundsOfPoints([apply(fm, lb.left, lb.bottom), apply(fm, lb.right, lb.bottom), apply(fm, lb.left, lb.top), apply(fm, lb.right, lb.top)]);
+          const fs = new Float32Array(a.heapF32().buffer, buf, 1)[0];
+          const [ma, mb, mc, md, me, mf] = top ? this.objMatrix(obj) : compose(this.objMatrix(obj), fm);
+          const sx = Math.hypot(ma, mb);
+          const sy = Math.hypot(mc, md);
+          if (!sx || !sy || ma * md - mb * mc <= 0) continue; // 鏡像は対象外
+          const rgba = new Uint32Array(a.heap().buffer, buf + 4, 4);
+          this.m.FPDFPageObj_GetFillColor(obj, buf + 4, buf + 8, buf + 12, buf + 16);
+          const font = this.m.FPDFTextObj_GetFont(obj);
+          let name = "";
+          if (font) {
+            const n = this.m.FPDFFont_GetBaseFontName(font, 0, 0);
+            if (n > 1) {
+              const p = a.malloc(n);
+              this.m.FPDFFont_GetBaseFontName(font, p, n);
+              name = String.fromCharCode(...a.heap().subarray(p, p + n - 1));
+              a.free(p);
+            }
+          }
+          runs.push({
+            i: top ? i : -1,
+            text,
+            size: fs * sy,
+            color: [rgba[0], rgba[1], rgba[2]],
+            u: [ma / sx, mb / sx],
+            e: me,
+            f: mf,
+            b,
+            font: name.replace(/^[A-Z]{6}\+/, ""),
+            embedded: !!font && !!this.m.FPDFFont_GetIsEmbedded(font),
+          });
+        }
+      };
+      try {
+        visit(this.m.FPDFPage_CountObjects(page), (i) => this.m.FPDFPage_GetObject(page, i), IDENTITY_M, true);
+      } finally {
+        a.free(buf);
+        this.m.FPDFText_ClosePage(tp);
+      }
+      // 続くオブジェクトを行にまとめる
+      const blocks: { runs: Run[]; end: number }[] = [];
+      const along = (r: Run, x: number, y: number) => (x - r.e) * r.u[0] + (y - r.f) * r.u[1];
+      const across = (r: Run, x: number, y: number) => -(x - r.e) * r.u[1] + (y - r.f) * r.u[0];
+      const extent = (r: Run) => {
+        const pts: [number, number][] = [[r.b.left, r.b.bottom], [r.b.right, r.b.bottom], [r.b.left, r.b.top], [r.b.right, r.b.top]];
+        return Math.max(...pts.map(([x, y]) => along(r, x, y)));
+      };
+      for (const r of runs) {
+        const last = blocks[blocks.length - 1];
+        const head = last?.runs[0];
+        const prev = last?.runs[last.runs.length - 1];
+        if (
+          head &&
+          prev &&
+          Math.abs(head.u[0] - r.u[0]) < 0.01 &&
+          Math.abs(head.u[1] - r.u[1]) < 0.01 &&
+          Math.abs(head.size - r.size) < 0.5 &&
+          head.color.every((c, k) => Math.abs(c - r.color[k]) < 8) &&
+          Math.abs(across(head, r.e, r.f)) < head.size * 0.2
+        ) {
+          const gap = along(head, r.e, r.f) - last.end;
+          if (gap > -head.size * 0.5 && gap < head.size * 1.5) {
+            if (gap > head.size * 0.2 && !/\s$/.test(prev.text) && !/^\s/.test(r.text)) r.text = ` ${r.text}`;
+            last.runs.push(r);
+            last.end = Math.max(last.end, along(head, r.e, r.f) + (extent(r) - along(r, r.e, r.f)));
+            continue;
+          }
+        }
+        blocks.push({ runs: [r], end: extent(r) });
+      }
+      return blocks.map(({ runs: rs }) => {
+        const pts = rs.flatMap((r) => [toDisplay(r.b.left, r.b.bottom), toDisplay(r.b.right, r.b.top), toDisplay(r.b.left, r.b.top), toDisplay(r.b.right, r.b.bottom)]);
+        const h = rs[0];
+        return {
+          objects: rs.some((r) => r.i < 0) ? [] : rs.map((r) => r.i),
+          text: rs.map((r) => r.text).join("").trim(),
+          rect: { left: Math.min(...pts.map((p) => p[0])), top: Math.min(...pts.map((p) => p[1])), right: Math.max(...pts.map((p) => p[0])), bottom: Math.max(...pts.map((p) => p[1])) },
+          fontSize: Math.round(h.size * 10) / 10,
+          color: h.color,
+          fontName: h.font,
+          embedded: h.embedded,
+        };
+      });
+    });
+  }
+
+  /** ページの画像（フォームXObject の中も）。範囲は表示座標。小さすぎるもの（4pt 未満）は除く */
+  pageImages(index: number): { rect: TextRect; width: number; height: number; rgba: Uint8Array }[] {
+    const toDisplay = userToDisplay(this.pageInfo(index));
+    const out: { rect: TextRect; width: number; height: number; rgba: Uint8Array }[] = [];
+    this.withPage(index, (page) => {
+      const visit = (count: number, get: (i: number) => number, fm: Matrix) => {
+        for (let i = 0; i < count; i++) {
+          const obj = get(i);
+          const type = this.m.FPDFPageObj_GetType(obj);
+          if (type === PAGEOBJ_FORM) visit(this.m.FPDFFormObj_CountObjects(obj), (k) => this.m.FPDFFormObj_GetObject(obj, k), compose(this.objMatrix(obj), fm));
+          if (type !== PAGEOBJ_IMAGE) continue;
+          const b = this.objBounds(obj);
+          if (!b) continue;
+          const pts = [apply(fm, b.left, b.bottom), apply(fm, b.right, b.bottom), apply(fm, b.left, b.top), apply(fm, b.right, b.top)].map(([x, y]) => toDisplay(x, y));
+          const rect = { left: Math.min(...pts.map((p) => p[0])), top: Math.min(...pts.map((p) => p[1])), right: Math.max(...pts.map((p) => p[0])), bottom: Math.max(...pts.map((p) => p[1])) };
+          if (rect.right - rect.left < 4 || rect.bottom - rect.top < 4) continue;
+          const px = this.imagePixels(obj);
+          if (px) out.push({ rect, ...px });
+        }
+      };
+      visit(this.m.FPDFPage_CountObjects(page), (i) => this.m.FPDFPage_GetObject(page, i), IDENTITY_M);
+    });
+    return out;
+  }
+
+  /**
+   * 文字の直接編集：textBlocks で得た行（objects）を取り除き、同じ位置・大きさ・色で新しい文字を置く。
+   * 書体は font（同梱の Noto Sans JP など）。text が空なら取り除くだけ
+   */
+  replaceTextBlock(index: number, objects: number[], text: string, font: number, opts: { fontSize?: number; color?: [number, number, number] } = {}): void {
+    this.withPage(index, (page) => {
+      const objs = objects.map((i) => this.m.FPDFPage_GetObject(page, i));
+      if (!objs.length || objs.some((o) => !o || this.m.FPDFPageObj_GetType(o) !== PAGEOBJ_TEXT)) throw new Error("編集する文字が見つかりません");
+      const first = objs[0];
+      const a = this.engine._alloc;
+      const buf = a.malloc(20);
+      let size = 12;
+      let color: [number, number, number] = [0, 0, 0];
+      try {
+        if (this.m.FPDFTextObj_GetFontSize(first, buf)) size = new Float32Array(a.heapF32().buffer, buf, 1)[0];
+        if (this.m.FPDFPageObj_GetFillColor(first, buf + 4, buf + 8, buf + 12, buf + 16)) {
+          const c = new Uint32Array(a.heap().buffer, buf + 4, 3);
+          color = [c[0], c[1], c[2]];
+        }
+      } finally {
+        a.free(buf);
+      }
+      const [ma, mb, mc, md, me, mf] = this.objMatrix(first);
+      const sx = Math.hypot(ma, mb) || 1;
+      size *= Math.hypot(mc, md) || 1;
+      const [ux, uy] = [ma / sx, mb / sx];
+      for (const i of [...objects].sort((x, y) => y - x)) {
+        const o = this.m.FPDFPage_GetObject(page, i);
+        if (this.m.FPDFPage_RemoveObject(page, o)) this.m.FPDFPageObj_Destroy(o);
+      }
+      const line = text.replace(/\s*\r?\n\s*/g, " ");
+      if (line) {
+        const editor = this.makeEditor((obj) => this.m.FPDFPage_InsertObject(page, obj), []);
+        editor.addText(font, line, opts.fontSize ?? size, [ux, uy, -uy, ux, me, mf], opts.color ?? color);
+      }
+      this.m.FPDFPage_GenerateContent(page);
+    });
   }
 
   /** ページのオブジェクト番号（保存したファイルでの番号。電子署名の追記で使う） */

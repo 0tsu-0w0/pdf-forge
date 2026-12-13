@@ -728,6 +728,35 @@ try {
   await shot("15-verify-signatures");
   await page.keyboard.press("Escape");
 
+  // 文字の直接編集：元の文字を書き換え、元に戻す・やり直す
+  const [chooserT] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("open").click()]);
+  await chooserT.setFiles([join(fixtures, "letter-3.pdf")]);
+  await pageCount(3);
+  await page.getByTestId("protect-menu").click();
+  await page.getByTestId("menu-edit-text").click();
+  const block = page.locator(".viewer-page").first().getByTestId("text-edit-block").first();
+  await block.click();
+  const textInput = page.getByTestId("text-edit-input");
+  check((await textInput.inputValue()) === "Letter 1ページ目", "クリックした文字を書き換え欄に出す");
+  await textInput.fill("書き換えた見出し");
+  await textInput.press("Enter");
+  await page.locator(".viewer-page").first().getByTestId("text-edit-block").first().waitFor();
+  await page.waitForFunction(() => document.querySelector(".viewer-page [data-testid=text-edit-block]")?.getAttribute("title")?.startsWith("書き換えた見出し"), null, { timeout: 15000 });
+  await shot("16-edit-text");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+y");
+  const [tDl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("save").click()]);
+  const tText = await lineCount(new Uint8Array(readFileSync(await tDl.path())), 1);
+  check(tText.includes("書き換えた見出し") && !tText.includes("Letter 1"), `書き換えた文字が保存した PDF に入る（${tText.slice(0, 20)}）`);
+
+  // Word（.docx）に書き出す
+  await page.getByTestId("export-menu").click();
+  const [wDl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByTestId("menu-word").click()]);
+  const docx = unzipSync(new Uint8Array(readFileSync(await wDl.path())));
+  const wordXml = new TextDecoder().decode(docx["word/document.xml"]);
+  check(wordXml.includes("書き換えた見出し") && wordXml.includes("Letter 3") && (wordXml.match(/<w:sectPr>/g) ?? []).length === 3, "Word に書き出す（3ページ・文字が入る）");
+
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {
   failed = true;

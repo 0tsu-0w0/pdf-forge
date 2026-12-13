@@ -31,6 +31,8 @@ import {
   signPdf,
   verifyPdfSignatures,
   type SignatureInfo,
+  type TextBlock,
+  pdfToDocx,
   type TextRect,
 } from "@pdf-forge/engine";
 import pdfiumWasmUrl from "@embedpdf/pdfium/pdfium.wasm?url";
@@ -271,6 +273,41 @@ const api = {
     const opened = await api.openSource(bytes, name);
     if (!opened.ok) throw new Error(opened.message);
     return { source: opened.source, result };
+  },
+
+  /** 元ページの文字の行のまとまり（文字の直接編集の対象。範囲は元ページの表示座標） */
+  async textBlocks(sourceId: string, index: number): Promise<TextBlock[]> {
+    const src = sources.get(sourceId);
+    if (!src) return [];
+    try {
+      return src.doc.textBlocks(index);
+    } catch {
+      return [];
+    }
+  },
+
+  /**
+   * 文字の直接編集：元ページの行（objects）を新しい文字に置き換えた写しを作って開く。
+   * 元ファイルは変えない（元に戻すで、元のページに戻せる）
+   */
+  async editText(sourceId: string, index: number, objects: number[], text: string, name: string): Promise<SourceInfo> {
+    const src = sources.get(sourceId);
+    if (!src) throw new Error("元ファイルが見つかりません");
+    const e = await engine();
+    const f = await font();
+    const doc = e.open(src.bytes, src.password ?? "");
+    let bytes: Uint8Array;
+    try {
+      if (doc.isEncrypted) doc.removeEncryption();
+      const fontHandle = text.trim() ? doc.loadFont(f.subsetter.subset(f.bytes, text)) : 0;
+      doc.replaceTextBlock(index, objects, text, fontHandle);
+      bytes = doc.save();
+    } finally {
+      doc.close();
+    }
+    const opened = await api.openSource(bytes, name);
+    if (!opened.ok) throw new Error(opened.message);
+    return opened.source;
   },
 
   /** OCR 用にページを描いた PNG（元ページの表示の向き。scale は 1pt あたりの画素） */
@@ -548,6 +585,27 @@ const api = {
           void onProgress?.(n + k + 1, total);
         }
         return transferPacked(pack(files, opts.format, opts.baseName));
+      } finally {
+        doc.close();
+      }
+    });
+  },
+
+  /** Word（.docx）に書き出す（付加・書き込みも含めた PDF から、文字・画像を取り出して組み立てる） */
+  async exportWord(state: DocumentState, req: ExportRequest, onProgress?: Progress): Promise<Uint8Array> {
+    return exclusive(onProgress, async (signal) => {
+      const n = state.pages.length;
+      const pdf = await exportPdf(state, req, signal, onProgress && ((d) => void onProgress(d, n * 2)), { security: null });
+      const doc = (await engine()).open(pdf);
+      try {
+        const bytes = pdfToDocx(doc, {
+          title: req.title,
+          onPage: (d) => {
+            if (signal.aborted) throw new ExportAbortedError();
+            void onProgress?.(n + d, n * 2);
+          },
+        });
+        return Comlink.transfer(bytes, [bytes.buffer as ArrayBuffer]);
       } finally {
         doc.close();
       }

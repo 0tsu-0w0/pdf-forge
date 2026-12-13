@@ -13,12 +13,14 @@ import {
   save,
   saveAs,
   shiftSelected,
+  exportWord,
 } from "../state/actions";
 import { openSearch } from "../state/search";
 import { FIELD_TOOL_TYPES, setFieldTool } from "../state/fields";
 import { isAnnotTool, isFieldTool, redo, requestScroll, setViewOptions, undo, useCanRedo, useCanUndo, useDoc, useEditor, type AnnotTool, type FieldTool, type ViewMode } from "../state/store";
 import { flattenAllAnnotations, setTool, showAnnotationList } from "../state/annotations";
 import { applyAllRedactions, clearAllRedactionMarks, setRedactTool } from "../state/redaction";
+import { setEditTextTool } from "../state/textEdit";
 import { useRecent } from "../state/recent";
 import { PX_PER_PT_AT_100, zoomStep } from "./Viewer";
 import { pageGeometry, redactionCount } from "@pdf-forge/core";
@@ -335,6 +337,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
             { label: `選んだ${target}を抜き出す…`, onClick: extractSelected, disabled: !hasTarget },
             { label: "PDFを分割…", onClick: () => openDialog("split"), disabled: doc.pages.length < 2, testId: "menu-split" },
             { label: "画像に書き出す…", onClick: () => openDialog("exportImages"), testId: "menu-images" },
+            { label: "Word（.docx）に書き出す", onClick: () => void exportWord(), testId: "menu-word" },
             { label: "圧縮して保存…", onClick: () => openDialog("compress"), testId: "menu-compress" },
           ]}
         />
@@ -348,6 +351,7 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
           items={[
             { label: "文書の設定…", onClick: () => openDialog("docProps"), testId: "doc-props" },
             { label: "文字を読み取る（OCR）…", onClick: () => openDialog("ocr"), testId: "menu-ocr" },
+            { label: "文字を直接編集", onClick: setEditTextTool, checked: tool === "edit-text", testId: "menu-edit-text" },
             { label: "範囲を指定して墨消し", onClick: setRedactTool, checked: tool === "redact", testId: "menu-redact-area" },
             { label: "検索して墨消し…", onClick: () => openDialog("redactSearch"), testId: "menu-redact-search" },
             { label: `墨消しを適用${redactions ? `（${redactions}か所）` : ""}…`, onClick: () => void applyAllRedactions(), disabled: !redactions, testId: "menu-redact-apply" },

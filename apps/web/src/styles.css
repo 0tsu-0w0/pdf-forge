@@ -1704,3 +1704,31 @@ button.link {
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+/* 文字の直接編集 */
+.text-edit-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+}
+.text-edit-block {
+  position: absolute;
+  outline: 1px dashed rgba(37, 99, 235, 0.55);
+  outline-offset: 1px;
+  cursor: text;
+}
+.text-edit-block:hover {
+  background: rgba(37, 99, 235, 0.1);
+  outline-style: solid;
+}
+.text-edit-input {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 0 2px;
+  border: 2px solid #2563eb;
+  border-radius: 2px;
+  background: #fff;
+  font-family: PdfForgeNotoSansJP, sans-serif;
+  line-height: 1;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}

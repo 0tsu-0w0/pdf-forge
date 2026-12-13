@@ -16,6 +16,7 @@ import { AnnotationLayer } from "./AnnotationLayer";
 import { FormLayer } from "./FormLayer";
 import { FieldLayer } from "./FieldLayer";
 import { RedactionLayer } from "./RedactionLayer";
+import { TextEditLayer } from "./TextEditLayer";
 import { isAnnotTool } from "../state/store";
 import { PageFrame } from "./PageFrame";
 
@@ -179,6 +180,7 @@ export function Viewer() {
                       <AnnotationLayer page={page} pxPerPt={kk} />
                       <FieldLayer page={page} pxPerPt={kk} />
                       <RedactionLayer page={page} pxPerPt={kk} />
+                      <TextEditLayer page={page} pxPerPt={kk} />
                     </>
                   )}
                   className="viewer-frame"
