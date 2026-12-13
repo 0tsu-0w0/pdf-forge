@@ -42,7 +42,7 @@ import { forgetSources, pdf } from "../lib/pdf-client";
 import type { ImageExportOptions, Packed, SignRequest } from "../worker/pdf.worker";
 import type { CompressionLevel, SanitizeOptions } from "@pdf-forge/engine";
 import * as Comlink from "comlink";
-import { platform, type PickedFile } from "../platform";
+import { isOfficeName, platform, type PickedFile } from "../platform";
 import { readRecent, forgetRecent, rememberFile, type RecentEntry } from "./recent";
 import { ensureRedactionsApplied } from "./redaction";
 import {
@@ -178,6 +178,20 @@ async function loadFiles(files: PickedFile[], task: BusyTask): Promise<Loaded[]>
       if (isPdf(f)) {
         const opened = await openPdf(f);
         if (opened) loaded.push({ key, file: f, kind: "pdf", ...opened });
+      } else if (isOfficeName(f.name) && platform.convertOffice) {
+        task.message(`「${f.name}」を PDF に変換しています…（Office か LibreOffice を使います）`);
+        let bytes: Uint8Array;
+        try {
+          bytes = await platform.convertOffice(f);
+        } catch (e) {
+          toast(String((e as Error)?.message ?? e), "error");
+          continue;
+        }
+        task.check();
+        // 変換した PDF は元の文書に上書きしない（保存先は決めない）
+        const pdfFile: PickedFile = { name: `${stripExt(f.name)}.pdf`, bytes, mime: "application/pdf", target: null };
+        const opened = await openPdf(pdfFile);
+        if (opened) loaded.push({ key, file: pdfFile, kind: "pdf", ...opened });
       } else if (isImage(f)) {
         loaded.push({ key, file: f, kind: "image", page: await imageToPage(f) });
       } else skipped.push(f.name);
@@ -188,7 +202,15 @@ async function loadFiles(files: PickedFile[], task: BusyTask): Promise<Loaded[]>
     await releaseLoaded(loaded);
     throw e;
   }
-  if (skipped.length) toast(`PDF・画像以外のファイルは開けません：${skipped.join("、")}`, "error");
+  if (skipped.length) {
+    const office = skipped.some(isOfficeName);
+    toast(
+      office && !platform.convertOffice
+        ? `Word・Excel・PowerPoint などの文書は、デスクトップ版で PDF に変換して開けます（Microsoft Office か LibreOffice が必要）。ブラウザー版では、Office の「PDF として保存」で PDF にしてから開いてください：${skipped.join("、")}`
+        : `PDF・画像以外のファイルは開けません：${skipped.join("、")}`,
+      "error",
+    );
+  }
   return loaded;
 }
 

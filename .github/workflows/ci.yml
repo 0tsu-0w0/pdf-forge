@@ -75,6 +75,8 @@ jobs:
           BROWSER_CHANNEL=msedge NODE_PATH=$(npm root -g) node e2e/editor-check.mjs
       - name: デスクトップ版（Tauri）をビルド
         run: pnpm --filter @pdf-forge/desktop build
+      - name: デスクトップ版の単体テスト（Office → PDF 変換）
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml -- --nocapture
       - name: 起動確認（10秒間クラッシュせずに動くか）
         shell: pwsh
         run: |

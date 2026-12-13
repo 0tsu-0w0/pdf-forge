@@ -2,7 +2,7 @@
  * デスクトップ版（Tauri）。ネイティブのファイルダイアログで開き、選んだパスへ上書き保存する。
  * ダイアログで選んだパスだけがファイルアクセスの許可範囲に入る（Tauri の権限設定）。
  */
-import { FILE_KINDS, mimeFromName } from "./files";
+import { FILE_KINDS, mimeFromName, OFFICE_EXTENSIONS } from "./files";
 import type { PickedFile, Platform } from "./index";
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -29,12 +29,28 @@ export const tauriPlatform: Platform = {
   canOverwrite: true,
 
   async pickPdfs(multiple) {
-    return readPaths(await pick([{ name: "PDF", extensions: ["pdf"] }], multiple));
+    return readPaths(
+      await pick(
+        [
+          { name: "PDF・Office 文書", extensions: ["pdf", ...OFFICE_EXTENSIONS] },
+          { name: "PDF", extensions: ["pdf"] },
+          { name: "Office 文書（PDF に変換して開く）", extensions: OFFICE_EXTENSIONS },
+        ],
+        multiple,
+      ),
+    );
   },
 
   async pickImages() {
     const files = await readPaths(await pick([{ name: "画像", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] }], true));
     return files.map((f) => ({ ...f, target: null }));
+  },
+
+  async convertOffice(file) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const ext = file.name.toLowerCase().split(".").pop() ?? "";
+    const pdf = await invoke<ArrayBuffer>("convert_office_to_pdf", file.bytes, { headers: { "x-file-ext": ext } });
+    return new Uint8Array(pdf);
   },
 
   async saveAs(bytes, suggestedName, kind = "pdf") {

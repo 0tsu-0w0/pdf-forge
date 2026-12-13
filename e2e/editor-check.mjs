@@ -680,8 +680,9 @@ try {
   await page.getByTestId("ocr-ok").click();
   await page.getByText(/ページの文字を読み取りました/).waitFor({ timeout: 180000 });
   await page.keyboard.press("Control+f");
-  await page.keyboard.type("合計金額");
-  await page.keyboard.press("Enter");
+  // 検索欄が出てから入力する（早すぎると文字が欄に入らないことがある）
+  await page.getByTestId("search-input").fill("合計金額");
+  await page.getByTestId("search-input").press("Enter");
   await page.locator(".search-hit").first().waitFor();
   await shot("13-ocr-search");
   await page.keyboard.press("Escape");
@@ -756,6 +757,46 @@ try {
   const docx = unzipSync(new Uint8Array(readFileSync(await wDl.path())));
   const wordXml = new TextDecoder().decode(docx["word/document.xml"]);
   check(wordXml.includes("書き換えた見出し") && wordXml.includes("Letter 3") && (wordXml.match(/<w:sectPr>/g) ?? []).length === 3, "Word に書き出す（3ページ・文字が入る）");
+
+  // Office 文書：ブラウザー版では開き方を案内する
+  const wordBytes = readFileSync(await wDl.path());
+  const [chooserW] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("open").click()]);
+  await chooserW.setFiles([{ name: "報告書.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: wordBytes }]);
+  await page.getByText(/デスクトップ版で PDF に変換して開けます/).waitFor();
+  check(true, "ブラウザー版で Office 文書を開くと、デスクトップ版で変換できると案内する");
+
+  // Office 文書：デスクトップ版（Tauri の呼び出しを模擬）では PDF に変換して開く
+  {
+    const desk = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    desk.on("pageerror", (e) => errors.push(String(e)));
+    const calls = [];
+    await desk.exposeFunction("__e2eCall", (cmd, info) => void calls.push({ cmd, ...info }));
+    await desk.exposeFunction("__e2eFile", (path) => [...(path.endsWith(".docx") ? wordBytes : readFileSync(join(fixtures, "letter-3.pdf")))]);
+    await desk.addInitScript(() => {
+      let cb = 1;
+      window.__TAURI_INTERNALS__ = {
+        metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
+        transformCallback: () => cb++,
+        unregisterCallback: () => {},
+        convertFileSrc: (p) => p,
+        invoke: async (cmd, args, options) => {
+          if (cmd === "plugin:dialog|open") return ["C:\\docs\\報告書.docx"];
+          if (cmd === "plugin:fs|read_file") return window.__e2eFile(args.path);
+          if (cmd === "convert_office_to_pdf") {
+            await window.__e2eCall(cmd, { ext: options?.headers?.["x-file-ext"], size: args.byteLength });
+            return new Uint8Array(await window.__e2eFile("converted.pdf")).buffer;
+          }
+          return null;
+        },
+      };
+    });
+    await desk.goto(url);
+    await desk.getByTestId("home-open").click();
+    await desk.getByTestId("page-count").getByText("3ページ", { exact: true }).waitFor({ timeout: 15000 });
+    const conv = calls.find((c) => c.cmd === "convert_office_to_pdf");
+    check(conv?.ext === "docx" && conv.size === wordBytes.length && (await desk.title()).includes("報告書"), `デスクトップ版では Office 文書を PDF に変換して開く（${conv?.ext}, ${conv?.size} バイト）`);
+    await desk.close();
+  }
 
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {

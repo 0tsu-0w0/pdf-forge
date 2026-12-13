@@ -28,10 +28,12 @@ export interface Platform {
   /** 名前を付けて保存。キャンセル時は null */
   saveAs(bytes: Uint8Array, suggestedName: string, kind?: FileKind): Promise<SaveTarget | null | "downloaded">;
   overwrite(bytes: Uint8Array, target: SaveTarget): Promise<void>;
+  /** Office 文書などを PDF にする（PC の Office か LibreOffice を使う）。できない環境では undefined */
+  convertOffice?(file: PickedFile): Promise<Uint8Array>;
 }
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export const platform: Platform = isTauri ? tauriPlatform : webPlatform;
 
-export { FILE_KINDS, mimeFromName, readDroppedFiles, type FileKind } from "./files";
+export { FILE_KINDS, isOfficeName, mimeFromName, OFFICE_EXTENSIONS, readDroppedFiles, type FileKind } from "./files";
