@@ -625,6 +625,23 @@ export async function exportImages(opts: Omit<ImageExportOptions, "baseName">) {
   );
 }
 
+/** Word（.docx）に書き出す */
+export async function exportWord() {
+  if (!(await ensureRedactionsApplied())) return;
+  const s = useEditor.getState();
+  if (!s.history.present.pages.length) return;
+  await withBusy(
+    "Word に書き出しています…",
+    async (task) => {
+      const bytes = await cancellableExport(task, (p) => pdf.exportWord(s.history.present, { title: s.fileName, decorationContext: decorationContext() }, p));
+      task.lock();
+      const saved = await platform.saveAs(bytes, `${baseFileName()}.docx`, "docx");
+      if (saved) toast("Word 文書に書き出しました。レイアウトは近いものになります（入力欄・注釈の操作は引き継ぎません）");
+    },
+    { cancellable: true },
+  );
+}
+
 /** ページの組ごとの PDF に分けて書き出す（ZIP） */
 export async function splitDocumentToFiles(parts: number[][]) {
   if (!(await ensureRedactionsApplied())) return;
