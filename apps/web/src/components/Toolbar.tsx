@@ -13,7 +13,7 @@ import {
   save,
   saveAs,
   shiftSelected,
-  exportWord,
+  exportOffice,
 } from "../state/actions";
 import { openSearch } from "../state/search";
 import { FIELD_TOOL_TYPES, setFieldTool } from "../state/fields";
@@ -337,7 +337,9 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
             { label: `選んだ${target}を抜き出す…`, onClick: extractSelected, disabled: !hasTarget },
             { label: "PDFを分割…", onClick: () => openDialog("split"), disabled: doc.pages.length < 2, testId: "menu-split" },
             { label: "画像に書き出す…", onClick: () => openDialog("exportImages"), testId: "menu-images" },
-            { label: "Word（.docx）に書き出す", onClick: () => void exportWord(), testId: "menu-word" },
+            { label: "Word（.docx）に書き出す", onClick: () => void exportOffice("docx"), testId: "menu-word" },
+            { label: "Excel（.xlsx）に書き出す", onClick: () => void exportOffice("xlsx"), testId: "menu-excel" },
+            { label: "PowerPoint（.pptx）に書き出す", onClick: () => void exportOffice("pptx"), testId: "menu-powerpoint" },
             { label: "圧縮して保存…", onClick: () => openDialog("compress"), testId: "menu-compress" },
           ]}
         />

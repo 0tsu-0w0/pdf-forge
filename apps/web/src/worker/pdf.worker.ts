@@ -33,6 +33,8 @@ import {
   type SignatureInfo,
   type TextBlock,
   pdfToDocx,
+  pdfToPptx,
+  pdfToXlsx,
   type TextRect,
 } from "@pdf-forge/engine";
 import pdfiumWasmUrl from "@embedpdf/pdfium/pdfium.wasm?url";
@@ -88,6 +90,9 @@ export interface SanitizeResult {
   bytes: Uint8Array;
   report: SanitizeReport;
 }
+
+/** Office 文書に書き出す種類 */
+export type OfficeExportKind = "docx" | "xlsx" | "pptx";
 
 export type SignatureCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 
@@ -591,23 +596,30 @@ const api = {
     });
   },
 
-  /** Word（.docx）に書き出す（付加・書き込みも含めた PDF から、文字・画像を取り出して組み立てる） */
-  async exportWord(state: DocumentState, req: ExportRequest, onProgress?: Progress): Promise<Uint8Array> {
+  /**
+   * Office 文書に書き出す（付加・書き込みも含めた PDF から作る）。
+   * Word：文字・画像を段落に、Excel：文字を表に、PowerPoint：ページを背景の画像と編集できる文字のスライドに
+   */
+  async exportOffice(kind: OfficeExportKind, state: DocumentState, req: ExportRequest, onProgress?: Progress): Promise<Uint8Array> {
     return exclusive(onProgress, async (signal) => {
       const n = state.pages.length;
       const pdf = await exportPdf(state, req, signal, onProgress && ((d) => void onProgress(d, n * 2)), { security: null });
-      const doc = (await engine()).open(pdf);
+      const e = await engine();
+      const doc = e.open(pdf);
+      const bg = kind === "pptx" ? e.open(pdf) : null;
       try {
-        const bytes = pdfToDocx(doc, {
+        const opts = {
           title: req.title,
-          onPage: (d) => {
+          onPage: (d: number) => {
             if (signal.aborted) throw new ExportAbortedError();
             void onProgress?.(n + d, n * 2);
           },
-        });
+        };
+        const bytes = kind === "docx" ? pdfToDocx(doc, opts) : kind === "xlsx" ? pdfToXlsx(doc, opts) : pdfToPptx(doc, bg!, opts);
         return Comlink.transfer(bytes, [bytes.buffer as ArrayBuffer]);
       } finally {
         doc.close();
+        bg?.close();
       }
     });
   },

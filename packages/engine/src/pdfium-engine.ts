@@ -1243,6 +1243,27 @@ export class PdfDocument {
     });
   }
 
+  /** ページの文字をすべて取り除く（フォームXObject の中も）。PowerPoint の背景画像を作るのに使う。取り除いた数を返す */
+  removeAllText(index: number): number {
+    let n = 0;
+    this.withPage(index, (page) => {
+      const visit = (count: number, get: (i: number) => number, remove: (obj: number) => boolean) => {
+        for (let i = count - 1; i >= 0; i--) {
+          const obj = get(i);
+          const type = this.m.FPDFPageObj_GetType(obj);
+          if (type === PAGEOBJ_FORM) visit(this.m.FPDFFormObj_CountObjects(obj), (k) => this.m.FPDFFormObj_GetObject(obj, k), (child) => this.m.FPDFFormObj_RemoveObject(obj, child));
+          else if (type === PAGEOBJ_TEXT && remove(obj)) {
+            this.m.FPDFPageObj_Destroy(obj);
+            n++;
+          }
+        }
+      };
+      visit(this.m.FPDFPage_CountObjects(page), (i) => this.m.FPDFPage_GetObject(page, i), (obj) => this.m.FPDFPage_RemoveObject(page, obj));
+      if (n) this.m.FPDFPage_GenerateContent(page);
+    });
+    return n;
+  }
+
   /** ページの画像（フォームXObject の中も）。範囲は表示座標。小さすぎるもの（4pt 未満）は除く */
   pageImages(index: number): { rect: TextRect; width: number; height: number; rgba: Uint8Array }[] {
     const toDisplay = userToDisplay(this.pageInfo(index));

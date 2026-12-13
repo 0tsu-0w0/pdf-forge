@@ -758,6 +758,19 @@ try {
   const wordXml = new TextDecoder().decode(docx["word/document.xml"]);
   check(wordXml.includes("書き換えた見出し") && wordXml.includes("Letter 3") && (wordXml.match(/<w:sectPr>/g) ?? []).length === 3, "Word に書き出す（3ページ・文字が入る）");
 
+  // Excel・PowerPoint に書き出す
+  await page.getByTestId("export-menu").click();
+  const [xDl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByTestId("menu-excel").click()]);
+  const xlsx = unzipSync(new Uint8Array(readFileSync(await xDl.path())));
+  const xWorkbook = new TextDecoder().decode(xlsx["xl/workbook.xml"]);
+  const xSheet1 = new TextDecoder().decode(xlsx["xl/worksheets/sheet1.xml"]);
+  check((xWorkbook.match(/<sheet /g) ?? []).length === 3 && xSheet1.includes("書き換えた見出し"), "Excel に書き出す（ページごとのシートに文字が入る）");
+  await page.getByTestId("export-menu").click();
+  const [pDl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByTestId("menu-powerpoint").click()]);
+  const pptx = unzipSync(new Uint8Array(readFileSync(await pDl.path())));
+  const pSlide1 = new TextDecoder().decode(pptx["ppt/slides/slide1.xml"]);
+  check(Object.keys(pptx).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f)).length === 3 && pSlide1.includes("書き換えた見出し") && !!pptx["ppt/media/page1.png"], "PowerPoint に書き出す（ページごとのスライドに背景と文字）");
+
   // Office 文書：ブラウザー版では開き方を案内する
   const wordBytes = readFileSync(await wDl.path());
   const [chooserW] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("open").click()]);
