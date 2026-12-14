@@ -106,7 +106,8 @@ switch ($env:PDFFORGE_KIND) {
     $app = New-Object -ComObject Word.Application
     try {
       $app.Visible = $false; $app.DisplayAlerts = 0
-      $doc = $app.Documents.Open($in, $false, $true, $false)
+      # パスワード付きのときに入力を待たず失敗するよう、わざと違うパスワードを渡す
+      $doc = $app.Documents.Open($in, $false, $true, $false, 'pdfforge-no-password')
       try { $doc.ExportAsFixedFormat($out, 17) } finally { $doc.Close(0) }
     } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
   }
@@ -114,7 +115,7 @@ switch ($env:PDFFORGE_KIND) {
     $app = New-Object -ComObject Excel.Application
     try {
       $app.Visible = $false; $app.DisplayAlerts = $false
-      $book = $app.Workbooks.Open($in, 0, $true)
+      $book = $app.Workbooks.Open($in, 0, $true, [Type]::Missing, 'pdfforge-no-password')
       try { $book.ExportAsFixedFormat(0, $out) } finally { $book.Close($false) }
     } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
   }
@@ -227,16 +228,22 @@ fn with_libreoffice(input: &Path, outdir: &Path, profile: &Path) -> Result<PathB
     Err(last)
 }
 
+pub const PROTECTED: &str = "パスワードで保護された文書は PDF に変換できません。Office でパスワードを外して保存してから、もう一度開いてください。";
+
 /// Office 文書を PDF にする。name は元のファイル名（拡張子で種類を決める）
 pub fn convert(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
     let kind =
         kind_of(name).ok_or_else(|| format!("「{name}」は変換できない種類のファイルです"))?;
-    let tmp = TempDir::new().map_err(|e| e.to_string())?;
     let ext = Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("bin")
         .to_ascii_lowercase();
+    // Office はパスワードの入力を待って止まり、LibreOffice は理由のわからない失敗になるので、先に見分ける
+    if crate::protect::is_password_protected(bytes, &ext) {
+        return Err(PROTECTED.into());
+    }
+    let tmp = TempDir::new().map_err(|e| e.to_string())?;
     // 元の名前は使わない（記号や長さで変換ソフトが失敗しないように）
     let input = tmp.0.join(format!("document.{ext}"));
     fs::write(&input, bytes).map_err(|e| e.to_string())?;
@@ -249,6 +256,10 @@ pub fn convert(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
         let out = outdir.join("office.pdf");
         match with_office(kind, &input, &out) {
             Ok(()) => return fs::read(&out).map_err(|e| e.to_string()),
+            // 見分けられなかった保護も、Office が言ってきたらそこで止める
+            Err(e) if e.contains("password") || e.contains("パスワード") => {
+                return Err(PROTECTED.into())
+            }
             Err(e) => errors.push(format!("Microsoft Office：{e}")),
         }
     }
@@ -310,5 +321,17 @@ mod tests {
     #[test]
     fn rejects_unknown_kind() {
         assert!(convert(b"x", "a.zip").unwrap_err().contains("変換できない"));
+    }
+
+    /// パスワード付きの文書は、変換ソフトを動かさずにすぐ断る
+    #[test]
+    fn rejects_password_protected_quickly() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/protect/locked.docx"
+        ));
+        let start = Instant::now();
+        assert_eq!(convert(bytes, "秘密.docx").unwrap_err(), PROTECTED);
+        assert!(start.elapsed() < Duration::from_millis(200));
     }
 }
