@@ -101,36 +101,55 @@ fn run(mut cmd: Command) -> Result<(), String> {
 const OFFICE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $in = $env:PDFFORGE_IN; $out = $env:PDFFORGE_OUT
+# 止まったときにこのスクリプトが起動した Office だけを終わらせられるよう、新しくできたプロセスを書き残す
+# （すでに開いている Office に繋がったときは何も書かない＝利用者の Office は終わらせない）
+function New-OfficeApp($progId, $procName) {
+  $before = @(Get-Process $procName -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $app = New-Object -ComObject $progId
+  $new = @(Get-Process $procName -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object { $_.Id })
+  Set-Content -LiteralPath $env:PDFFORGE_PIDS -Value ($new -join ' ')
+  $script:started = $new.Count -gt 0
+  return $app
+}
+# 開いていた Office に繋がったときは Quit しない（利用者が開いている文書まで閉じてしまうため）
+function Close-OfficeApp($app) {
+  if ($script:started) { $app.Quit() }
+  [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app)
+}
 switch ($env:PDFFORGE_KIND) {
   'word' {
-    $app = New-Object -ComObject Word.Application
+    $app = New-OfficeApp 'Word.Application' 'WINWORD'
     try {
       $app.Visible = $false; $app.DisplayAlerts = 0
       # パスワード付きのときに入力を待たず失敗するよう、わざと違うパスワードを渡す
       $doc = $app.Documents.Open($in, $false, $true, $false, 'pdfforge-no-password')
       try { $doc.ExportAsFixedFormat($out, 17) } finally { $doc.Close(0) }
-    } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
+    } finally { Close-OfficeApp $app }
   }
   'excel' {
-    $app = New-Object -ComObject Excel.Application
+    $app = New-OfficeApp 'Excel.Application' 'EXCEL'
     try {
       $app.Visible = $false; $app.DisplayAlerts = $false
       $book = $app.Workbooks.Open($in, 0, $true, [Type]::Missing, 'pdfforge-no-password')
       try { $book.ExportAsFixedFormat(0, $out) } finally { $book.Close($false) }
-    } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
+    } finally { Close-OfficeApp $app }
   }
   'powerpoint' {
-    $app = New-Object -ComObject PowerPoint.Application
+    $app = New-OfficeApp 'PowerPoint.Application' 'POWERPNT'
     try {
-      $pres = $app.Presentations.Open($in, -1, 0, 0)
+      # PowerPoint の Open にはパスワードの引数がないので、「ファイル名::パスワード::」の書き方でわざと違うパスワードを渡す
+      # （パスワードのない文書では無視される）。開けなかったときは入れ直さず、LibreOffice に任せる
+      try { $pres = $app.Presentations.Open("$($in)::pdfforge-no-password::", -1, 0, 0) }
+      catch { if ("$_" -match 'password|パスワード') { throw 'password' } else { throw } }
       try { $pres.SaveAs($out, 32) } finally { $pres.Close() }
-    } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app) }
+    } finally { Close-OfficeApp $app }
   }
 }
 "#;
 
 #[cfg(windows)]
 fn with_office(kind: Kind, input: &Path, output: &Path) -> Result<(), String> {
+    let pids = output.with_extension("pids");
     let mut cmd = Command::new("powershell.exe");
     cmd.args([
         "-NoProfile",
@@ -142,6 +161,7 @@ fn with_office(kind: Kind, input: &Path, output: &Path) -> Result<(), String> {
     ])
     .env("PDFFORGE_IN", input)
     .env("PDFFORGE_OUT", output)
+    .env("PDFFORGE_PIDS", &pids)
     .env(
         "PDFFORGE_KIND",
         match kind {
@@ -150,11 +170,34 @@ fn with_office(kind: Kind, input: &Path, output: &Path) -> Result<(), String> {
             Kind::PowerPoint => "powerpoint",
         },
     );
-    run(cmd)?;
+    if let Err(e) = run(cmd) {
+        // 入力待ちなどで止まった Office を残さない
+        kill_started_office(&pids);
+        return Err(e);
+    }
     if output.is_file() {
         Ok(())
     } else {
         Err("PDF ができませんでした".into())
+    }
+}
+
+/// スクリプトが起動した Office（PDFFORGE_PIDS に書き残したもの）を終わらせる
+#[cfg(windows)]
+fn kill_started_office(pids: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(text) = fs::read_to_string(pids) else {
+        return;
+    };
+    for pid in text.split_whitespace().filter(|p| p.parse::<u32>().is_ok()) {
+        let _ = Command::new("taskkill")
+            .args(["/PID", pid, "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 

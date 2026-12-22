@@ -8,7 +8,7 @@
 //! - Word 97-2003（.doc）：WordDocument ストリームの先頭（FIB）の fEncrypted フラグ
 //! - Excel 97-2003（.xls）：Workbook ストリームに FILEPASS レコードがある
 //! - PowerPoint 97-2003（.ppt）：Current User ストリームの headerToken が暗号化の値、または EncryptedSummary ストリームがある
-//! - OpenDocument（.odt など）：manifest.xml に encryption-data がある（圧縮されていないときだけ見分けられる）
+//! - OpenDocument（.odt・.ods・.odp）：META-INF/manifest.xml に encryption-data がある
 
 const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
@@ -206,17 +206,61 @@ fn powerpoint_encrypted(cfb: &Cfb) -> bool {
         == Some(0xF3D1_C4DF)
 }
 
-/// OpenDocument：manifest.xml の encryption-data（圧縮せずに入っているとき）
+/// ZIP の中の1つのファイルを取り出す（中央ディレクトリから探す。最大 limit バイト）
+fn zip_entry(bytes: &[u8], name: &str, limit: usize) -> Option<Vec<u8>> {
+    // 末尾のコメントは最大 64KB
+    let from = bytes.len().saturating_sub(22 + 0xFFFF);
+    let eocd = (from..=bytes.len().checked_sub(22)?)
+        .rev()
+        .find(|&i| bytes[i..i + 4] == *b"PK\x05\x06")?;
+    let count = usize::from(u16_at(bytes, eocd + 10)?);
+    let mut o = u32_at(bytes, eocd + 16)? as usize;
+    for _ in 0..count {
+        if bytes.get(o..o + 4)? != b"PK\x01\x02" {
+            return None;
+        }
+        let method = u16_at(bytes, o + 10)?;
+        let size = u32_at(bytes, o + 20)? as usize;
+        let name_len = usize::from(u16_at(bytes, o + 28)?);
+        let extra_len = usize::from(u16_at(bytes, o + 30)?);
+        let comment_len = usize::from(u16_at(bytes, o + 32)?);
+        let local = u32_at(bytes, o + 42)? as usize;
+        if bytes.get(o + 46..o + 46 + name_len)? == name.as_bytes() {
+            if bytes.get(local..local + 4)? != b"PK\x03\x04" {
+                return None;
+            }
+            let start = local
+                + 30
+                + usize::from(u16_at(bytes, local + 26)?)
+                + usize::from(u16_at(bytes, local + 28)?);
+            let data = bytes.get(start..start.checked_add(size)?)?;
+            return match method {
+                0 => Some(data[..data.len().min(limit)].to_vec()),
+                8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, limit).ok(),
+                _ => None,
+            };
+        }
+        o += 46 + name_len + extra_len + comment_len;
+    }
+    None
+}
+
+/// OpenDocument：META-INF/manifest.xml に encryption-data がある
 fn odf_encrypted(bytes: &[u8]) -> bool {
-    let needle = b"manifest:encryption-data";
-    bytes.windows(needle.len()).any(|w| w == needle)
+    let has = |b: &[u8], needle: &[u8]| b.windows(needle.len()).any(|w| w == needle);
+    match zip_entry(bytes, "META-INF/manifest.xml", 4 << 20) {
+        Some(manifest) => has(&manifest, b"encryption-data"),
+        // 読めない ZIP は、そのまま中を探す（圧縮されていないときだけ見つかる）
+        None => has(bytes, b"manifest:encryption-data"),
+    }
 }
 
 /// パスワードで保護された文書か
 pub fn is_password_protected(bytes: &[u8], ext: &str) -> bool {
     let ext = ext.to_ascii_lowercase();
     if bytes.starts_with(b"PK") {
-        return matches!(ext.as_str(), "odt" | "ods" | "odp") && odf_encrypted(bytes);
+        // 拡張子が違っていても見分けられるよう、ZIP ならすべて見る（Office 2007 以降の形式は暗号化すると ZIP でなくなる）
+        return odf_encrypted(bytes);
     }
     let Some(cfb) = Cfb::open(bytes) else {
         return false;
@@ -285,6 +329,12 @@ mod tests {
             fixture!("plain.xls"),
             fixture!("plain.xlsx"),
             fixture!("plain.pptx"),
+            fixture!("locked.odt"),
+            fixture!("locked.ods"),
+            fixture!("locked.odp"),
+            fixture!("plain.odt"),
+            fixture!("plain.ods"),
+            fixture!("plain.odp"),
         ];
         for (name, bytes) in files {
             let ext = name.rsplit('.').next().unwrap();
