@@ -53,10 +53,12 @@ export const tauriPlatform: Platform = {
     return new Uint8Array(pdf);
   },
 
-  async saveAs(bytes, suggestedName, kind = "pdf") {
+  async saveAs(bytes, suggestedName, kind = "pdf", dir) {
     const { save } = await import("@tauri-apps/plugin-dialog");
     const type = FILE_KINDS[kind];
-    const path = await save({ defaultPath: suggestedName, filters: [{ name: type.description, extensions: type.extensions }] });
+    // dir は末尾に区切り（\ か /）を含む（dirOf）
+    const defaultPath = dir ? `${dir}${suggestedName}` : suggestedName;
+    const path = await save({ defaultPath, filters: [{ name: type.description, extensions: type.extensions }] });
     if (!path) return null;
     const target = { kind: "path" as const, path, name: baseName(path) };
     await this.overwrite(bytes, target);

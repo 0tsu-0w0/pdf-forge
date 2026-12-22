@@ -42,7 +42,7 @@ import { forgetSources, pdf } from "../lib/pdf-client";
 import type { ImageExportOptions, OfficeExportKind, Packed, SignRequest } from "../worker/pdf.worker";
 import type { CompressionLevel, SanitizeOptions } from "@pdf-forge/engine";
 import * as Comlink from "comlink";
-import { isOfficeName, platform, type PickedFile } from "../platform";
+import { dirOf, isOfficeName, platform, type FileKind, type PickedFile } from "../platform";
 import { readRecent, forgetRecent, rememberFile, type RecentEntry } from "./recent";
 import { ensureRedactionsApplied } from "./redaction";
 import {
@@ -188,8 +188,9 @@ async function loadFiles(files: PickedFile[], task: BusyTask): Promise<Loaded[]>
           continue;
         }
         task.check();
-        // 変換した PDF は元の文書に上書きしない（保存先は決めない）
-        const pdfFile: PickedFile = { name: `${stripExt(f.name)}.pdf`, bytes, mime: "application/pdf", target: null };
+        // 変換した PDF は元の文書に上書きしない（保存先は決めず、保存ダイアログを元の文書のフォルダーで開く）
+        const saveDir = (f.target?.kind === "path" && dirOf(f.target.path)) || undefined;
+        const pdfFile: PickedFile = { name: `${stripExt(f.name)}.pdf`, bytes, mime: "application/pdf", target: null, saveDir };
         const opened = await openPdf(pdfFile);
         if (opened) loaded.push({ key, file: pdfFile, kind: "pdf", ...opened });
       } else if (isImage(f)) {
@@ -288,6 +289,7 @@ export async function openAsNew(files: PickedFile[]) {
         history: createHistory(doc),
         savedState: single ? doc : null,
         saveTarget: single ? used[0].file.target : null,
+        saveDir: used.length === 1 ? (used[0].file.saveDir ?? null) : null,
         fileName: used.length === 1 ? stripExt(used[0].file.name) : "結合",
         selection: [],
         anchor: null,
@@ -409,6 +411,7 @@ export async function closeDocument() {
     history: createHistory(EMPTY_DOCUMENT),
     savedState: EMPTY_DOCUMENT,
     saveTarget: null,
+    saveDir: null,
     fileName: "",
     selection: [],
     anchor: null,
@@ -623,11 +626,14 @@ async function exportDoc(doc: DocumentState, title: string, task: BusyTask) {
   return cancellableExport(task, (p) => pdf.export(doc, { title, decorationContext: decorationContext() }, p));
 }
 
+/** 名前を付けて保存（Office 文書から変換した文書は、元の文書のフォルダーでダイアログを開く） */
+const saveFile = (bytes: Uint8Array, name: string, kind?: FileKind) =>
+  platform.saveAs(bytes, name, kind, useEditor.getState().saveDir ?? undefined);
 const baseFileName = () => useEditor.getState().fileName || "document";
 
 async function savePacked(r: Packed, task: BusyTask, what: string) {
   task.lock();
-  const saved = await platform.saveAs(r.bytes, r.name, r.kind);
+  const saved = await saveFile(r.bytes, r.name, r.kind);
   if (saved) toast(r.kind === "zip" ? `${r.count}個の${what}を ZIP にまとめて書き出しました` : `${what}を書き出しました`);
 }
 
@@ -664,7 +670,7 @@ export async function exportOffice(kind: OfficeExportKind) {
     async (task) => {
       const bytes = await cancellableExport(task, (p) => pdf.exportOffice(kind, s.history.present, { title: s.fileName, decorationContext: decorationContext() }, p));
       task.lock();
-      const saved = await platform.saveAs(bytes, `${baseFileName()}.${kind}`, kind);
+      const saved = await saveFile(bytes, `${baseFileName()}.${kind}`, kind);
       if (saved) toast(done);
     },
     { cancellable: true },
@@ -715,7 +721,7 @@ export async function saveAs() {
     const bytes = await exportDoc(doc, s.fileName, task);
     task.lock();
     task.message("保存しています…");
-    const result = await platform.saveAs(bytes, `${s.fileName || "document"}.pdf`);
+    const result = await saveFile(bytes, `${s.fileName || "document"}.pdf`);
     if (result === null) return;
     if (result === "downloaded") {
       useEditor.setState({ savedState: doc });
@@ -747,7 +753,7 @@ export async function compressAndSave(level: CompressionLevel) {
     async (task) => {
       const r = await cancellableExport(task, (p) => pdf.compress(doc, { title: s.fileName, decorationContext: decorationContext() }, level, p));
       task.lock();
-      const saved = await platform.saveAs(r.bytes, `${s.fileName || "document"}_圧縮.pdf`);
+      const saved = await saveFile(r.bytes, `${s.fileName || "document"}_圧縮.pdf`);
       if (!saved) return;
       const after = r.bytes.byteLength;
       const rate = Math.round((1 - after / r.before) * 100);
@@ -775,7 +781,7 @@ export async function signAndSave(p12: Uint8Array, password: string, opts: SignR
     async (task) => {
       const bytes = await cancellableExport(task, (p) => pdf.sign(doc, { title: s.fileName, decorationContext: decorationContext() }, p12, password, opts, p));
       task.lock();
-      const saved = await platform.saveAs(bytes, `${s.fileName || "document"}_署名.pdf`);
+      const saved = await saveFile(bytes, `${s.fileName || "document"}_署名.pdf`);
       if (saved) toast("電子署名して保存しました。署名したあとに編集すると署名は無効になるので、署名は最後に行ってください");
     },
     { cancellable: true },
@@ -793,7 +799,7 @@ export async function sanitizeAndSave(opts: SanitizeOptions) {
     async (task) => {
       const r = await cancellableExport(task, (p) => pdf.sanitize(doc, { title: s.fileName, decorationContext: decorationContext() }, opts, p));
       task.lock();
-      const saved = await platform.saveAs(r.bytes, `${s.fileName || "document"}_情報削除.pdf`);
+      const saved = await saveFile(r.bytes, `${s.fileName || "document"}_情報削除.pdf`);
       if (!saved) return;
       const { scripts, metadata, attachments, hiddenObjects } = r.report;
       const parts = [
@@ -819,7 +825,7 @@ export async function extractSelected() {
     async (task) => {
       const bytes = await exportDoc(pickPages(s.history.present, ids), `${s.fileName}（抜粋）`, task);
       task.lock();
-      const r = await platform.saveAs(bytes, `${s.fileName || "document"}_抜粋.pdf`);
+      const r = await saveFile(bytes, `${s.fileName || "document"}_抜粋.pdf`);
       if (r) toast(`${ids.length}ページを書き出しました`);
     },
     { cancellable: true },
