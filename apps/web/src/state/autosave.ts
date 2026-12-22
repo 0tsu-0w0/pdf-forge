@@ -20,6 +20,7 @@ interface SessionRecord {
   savedAt: number;
   fileName: string;
   saveTarget: SaveTarget | null;
+  saveDir?: string | null;
   doc: DocumentState;
   sources: { id: string; name: string }[];
   images: { id: string }[];
@@ -93,6 +94,7 @@ async function writeSession() {
     savedAt: Date.now(),
     fileName: s.fileName,
     saveTarget: s.saveTarget,
+    saveDir: s.saveDir,
     doc,
     sources: sourceIds.map((id) => ({ id, name: s.sources[id]?.name ?? `${id}.pdf` })),
     images: imageIds.map((id) => ({ id })),
@@ -201,6 +203,7 @@ export async function restorePendingSession(): Promise<void> {
       // 保存していない変更として開く
       savedState: null,
       saveTarget: r.saveTarget,
+      saveDir: r.saveDir ?? null,
       fileName: r.fileName,
       sources: { ...s.sources, ...sourceInfos },
       images: { ...s.images, ...imageInfos },

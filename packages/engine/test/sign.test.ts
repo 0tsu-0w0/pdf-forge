@@ -120,8 +120,11 @@ describe("電子署名", () => {
     // CMS を取り出して openssl cms -verify（内容は ByteRange の範囲）
     const text = new TextDecoder("latin1").decode(signed);
     const br = /\/ByteRange \[(\d+) (\d+) (\d+) (\d+)/.exec(text)!.slice(1).map(Number);
-    const hex = text.slice(br[1] + 1, br[2] - 1).replace(/(00)+$/, "");
-    writeFileSync(join(dir, "sig.der"), Buffer.from(hex.length % 2 ? `${hex}0` : hex, "hex"));
+    // 後ろの 00 は詰め物。署名そのものが 00 で終わることもあるので、DER の先頭に書かれた長さで切り出す
+    const raw = Buffer.from(text.slice(br[1] + 1, br[2] - 1), "hex");
+    const lenBytes = raw[1] & 0x80 ? raw[1] & 0x7f : 0;
+    const bodyLen = lenBytes ? raw.subarray(2, 2 + lenBytes).reduce((n, b) => n * 256 + b, 0) : raw[1];
+    writeFileSync(join(dir, "sig.der"), raw.subarray(0, 2 + lenBytes + bodyLen));
     writeFileSync(join(dir, "data.bin"), Buffer.concat([signed.subarray(0, br[1]), signed.subarray(br[2])]));
     const r = execFileSync("openssl", ["cms", "-verify", "-binary", "-inform", "DER", "-in", join(dir, "sig.der"), "-content", join(dir, "data.bin"), "-noverify", "-out", join(dir, "o.bin")], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     expect(r).toBe("");

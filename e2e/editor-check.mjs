@@ -794,6 +794,10 @@ try {
         convertFileSrc: (p) => p,
         invoke: async (cmd, args, options) => {
           if (cmd === "plugin:dialog|open") return ["C:\\docs\\報告書.docx"];
+          if (cmd === "plugin:dialog|save") {
+            await window.__e2eCall(cmd, { defaultPath: args?.options?.defaultPath });
+            return null; // キャンセル
+          }
           if (cmd === "plugin:fs|read_file") return window.__e2eFile(args.path);
           if (cmd === "convert_office_to_pdf") {
             await window.__e2eCall(cmd, { ext: options?.headers?.["x-file-ext"], size: args.byteLength });
@@ -808,6 +812,11 @@ try {
     await desk.getByTestId("page-count").getByText("3ページ", { exact: true }).waitFor({ timeout: 15000 });
     const conv = calls.find((c) => c.cmd === "convert_office_to_pdf");
     check(conv?.ext === "docx" && conv.size === wordBytes.length && (await desk.title()).includes("報告書"), `デスクトップ版では Office 文書を PDF に変換して開く（${conv?.ext}, ${conv?.size} バイト）`);
+    // 変換した文書は元の文書に上書きせず、保存ダイアログを元の文書のフォルダーで開く
+    await desk.getByTestId("save").click();
+    for (let i = 0; i < 50 && !calls.some((c) => c.cmd === "plugin:dialog|save"); i++) await desk.waitForTimeout(100);
+    const saveCall = calls.find((c) => c.cmd === "plugin:dialog|save");
+    check(saveCall?.defaultPath === "C:\\docs\\報告書.pdf", `変換した文書の保存ダイアログは元の文書のフォルダーで開く（${saveCall?.defaultPath}）`);
     await desk.close();
   }
 

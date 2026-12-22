@@ -188,6 +188,8 @@ export interface EditorState {
 
   fileName: string;
   saveTarget: SaveTarget | null;
+  /** 保存ダイアログで最初に開くフォルダー（Office 文書から変換して開いたときは元の文書のフォルダー） */
+  saveDir: string | null;
   /** 最後に保存（または開いた）時点の文書。現在と違えば未保存 */
   savedState: DocumentState | null;
 
@@ -219,6 +221,7 @@ export const useEditor = create<EditorState>(() => ({
   ...loadView(),
   fileName: "",
   saveTarget: null,
+  saveDir: null,
   savedState: EMPTY_DOCUMENT,
   busy: null,
   toasts: [],
