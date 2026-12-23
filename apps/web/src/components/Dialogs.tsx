@@ -11,7 +11,7 @@ import {
   type Size,
 } from "@pdf-forge/core";
 import { insertBlank, neighborSize, resizeEachOriented, resizeTargets } from "../state/actions";
-import { getDoc, useEditor } from "../state/store";
+import { getDoc, useEditor, type ImageLayout } from "../state/store";
 import { AlignGrid, BackgroundDialog, HeaderFooterDialog, PageNumberDialog, WatermarkDialog } from "./DecorationDialogs";
 import { BlankPagesDialog } from "./BlankPagesDialog";
 import { StampDialog } from "./StampDialog";
@@ -102,6 +102,8 @@ export function Dialogs() {
       return <FilesDialog req={dialog} resolve={dialog.resolve} />;
     case "password":
       return <PasswordDialog fileName={dialog.fileName} retry={dialog.retry} resolve={dialog.resolve} />;
+    case "imageLayout":
+      return <ImageLayoutDialog count={dialog.count} resolve={dialog.resolve} />;
     case "confirm":
       return (
         <Modal
@@ -145,6 +147,77 @@ function PasswordDialog({ fileName, retry, resolve }: { fileName: string; retry:
         パスワード
         <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && pw && resolve(pw)} autoComplete="off" />
       </label>
+    </Modal>
+  );
+}
+
+/** 前回選んだ用紙（同じ画面を開いている間は覚えておく） */
+let lastImageLayout: ImageLayout = { paper: "A4", orientation: "auto", marginMm: 0 };
+
+/** 画像から PDF を作るときの用紙サイズ・向き・余白（C-01） */
+function ImageLayoutDialog({ count, resolve }: { count: number; resolve: (layout: ImageLayout | null) => void }) {
+  const [layout, setLayout] = useState<ImageLayout>(lastImageLayout);
+  const set = (patch: Partial<ImageLayout>) => setLayout((l) => ({ ...l, ...patch }));
+  const marginOk = Number.isFinite(layout.marginMm) && layout.marginMm >= 0 && layout.marginMm <= 50;
+  const ok = () => {
+    if (!marginOk) return;
+    lastImageLayout = layout;
+    resolve(layout);
+  };
+  return (
+    <Modal
+      title="画像から PDF を作成"
+      onClose={() => resolve(null)}
+      footer={
+        <>
+          <button onClick={() => resolve(null)}>キャンセル</button>
+          <button className="primary" onClick={ok} disabled={!marginOk} data-testid="imglayout-ok">
+            作成
+          </button>
+        </>
+      }
+    >
+      <p className="hint">{count}枚の画像を、1枚1ページの PDF にします。画像は縦横比を保って、余白の内側の中央に収めます。</p>
+      <label className="field">
+        用紙サイズ
+        <select value={layout.paper} onChange={(e) => set({ paper: e.target.value as ImageLayout["paper"] })} data-testid="imglayout-paper">
+          <option value="image">画像と同じ大きさ</option>
+          {PAPERS.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+      </label>
+      {layout.paper !== "image" && (
+        <div className="field-row" role="radiogroup" aria-label="向き">
+          {(
+            [
+              ["auto", "画像に合わせる"],
+              ["portrait", "縦"],
+              ["landscape", "横"],
+            ] as const
+          ).map(([v, label]) => (
+            <label key={v}>
+              <input type="radio" checked={layout.orientation === v} onChange={() => set({ orientation: v })} data-testid={`imglayout-${v}`} /> {label}
+            </label>
+          ))}
+        </div>
+      )}
+      <label className="field">
+        余白（mm、上下左右）
+        <input
+          type="number"
+          min={0}
+          max={50}
+          step={1}
+          value={Number.isFinite(layout.marginMm) ? layout.marginMm : ""}
+          onChange={(e) => set({ marginMm: e.target.value === "" ? NaN : Number(e.target.value) })}
+          onKeyDown={(e) => e.key === "Enter" && ok()}
+          data-testid="imglayout-margin"
+        />
+      </label>
+      {!marginOk && <p className="error-text">余白は 0〜50 mm で入れてください。</p>}
     </Modal>
   );
 }

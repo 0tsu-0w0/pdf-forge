@@ -820,6 +820,87 @@ try {
     await desk.close();
   }
 
+  // ページ全体を表示・画像から PDF（用紙サイズ・余白を選ぶ）
+  {
+    const mvp = await browser.newPage({ viewport: { width: 1400, height: 900 }, acceptDownloads: true });
+    mvp.on("pageerror", (e) => errors.push(String(e)));
+    await mvp.addInitScript(() => {
+      delete window.showOpenFilePicker;
+      delete window.showSaveFilePicker;
+    });
+    await mvp.goto(url);
+    // 画像はブラウザーの canvas で作る（400×300 と 300×500 の PNG）
+    const makePng = (w, h, color) =>
+      mvp.evaluate(
+        ([w, h, color]) => {
+          const c = document.createElement("canvas");
+          c.width = w;
+          c.height = h;
+          const g = c.getContext("2d");
+          g.fillStyle = color;
+          g.fillRect(0, 0, w, h);
+          return c.toDataURL("image/png").split(",")[1];
+        },
+        [w, h, color],
+      );
+    const wide = Buffer.from(await makePng(400, 300, "#c00"), "base64");
+    const tall = Buffer.from(await makePng(300, 500, "#00c"), "base64");
+    const savePdf = async (name) => {
+      const [dl] = await Promise.all([mvp.waitForEvent("download"), mvp.getByTestId("save").click()]);
+      const path = join(out, name);
+      await dl.saveAs(path);
+      const d = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(path)) }).promise;
+      const sizes = [];
+      for (let i = 1; i <= d.numPages; i++) {
+        const v = (await d.getPage(i)).getViewport({ scale: 1 });
+        sizes.push(`${Math.round(v.width)}×${Math.round(v.height)}`);
+      }
+      return sizes.join(",");
+    };
+
+    // A5・縦・余白 10mm で2枚 → どちらも A5 縦のページ
+    const [ch1] = await Promise.all([mvp.waitForEvent("filechooser"), mvp.getByRole("button", { name: /画像からPDFを作成/ }).click()]);
+    await ch1.setFiles([
+      { name: "wide.png", mimeType: "image/png", buffer: wide },
+      { name: "tall.png", mimeType: "image/png", buffer: tall },
+    ]);
+    await mvp.getByTestId("imglayout-paper").selectOption("A5");
+    await mvp.getByTestId("imglayout-portrait").check();
+    await mvp.getByTestId("imglayout-margin").fill("10");
+    await mvp.getByTestId("imglayout-ok").click();
+    await mvp.getByTestId("files-ok").click();
+    await mvp.getByTestId("page-count").getByText("2ページ", { exact: true }).waitFor();
+    const a5 = await savePdf("images-a5.pdf");
+    check(a5 === "420×595,420×595", `画像から PDF：用紙サイズ・向き・余白を選んで作る（A5 縦：${a5}）`);
+
+    // 画像と同じ大きさ・余白 5mm で1枚 → 400×300px（300×225pt）＋余白 14pt ずつ
+    // 読み込み直してホーム画面から（開いている文書は作業の退避に残るだけ）
+    await mvp.reload();
+    const [ch2] = await Promise.all([mvp.waitForEvent("filechooser"), mvp.getByRole("button", { name: /画像からPDFを作成/ }).click()]);
+    await ch2.setFiles([{ name: "wide.png", mimeType: "image/png", buffer: wide }]);
+    await mvp.getByTestId("imglayout-paper").selectOption("image");
+    await mvp.getByTestId("imglayout-margin").fill("5");
+    await mvp.getByTestId("imglayout-ok").click();
+    await mvp.getByTestId("page-count").getByText("1ページ", { exact: true }).waitFor();
+    const fit = await savePdf("images-fit.pdf");
+    check(fit === "328×253", `画像から PDF：画像と同じ大きさ＋余白（${fit}）`);
+
+    // ページ全体を表示：縦長の Letter を開いて押すと、1ページがまるごと画面の高さに入る
+    const [ch3] = await Promise.all([mvp.waitForEvent("filechooser"), mvp.getByTestId("open").click()]);
+    await ch3.setFiles(join(fixtures, "letter-3.pdf"));
+    // 保存したあとなので、破棄の確認は出ない
+    await mvp.getByTestId("page-count").getByText("3ページ", { exact: true }).waitFor();
+    await mvp.getByTestId("fit-width").click();
+    const before = await mvp.locator(".zoom-value").innerText();
+    await mvp.getByTestId("fit-page").click();
+    await mvp.waitForTimeout(500);
+    const after = await mvp.locator(".zoom-value").innerText();
+    const box = await mvp.locator(".viewer .page-frame").first().boundingBox();
+    const viewerH = await mvp.locator(".viewer").evaluate((el) => el.clientHeight);
+    check(after !== before && box && box.height <= viewerH && box.height > viewerH * 0.8, `ページ全体を表示（${before} → ${after}、ページの高さ ${Math.round(box?.height ?? 0)}px / 画面 ${viewerH}px）`);
+    await mvp.close();
+  }
+
   check(errors.length === 0, `コンソールにエラーがない${errors.length ? `\n${errors.join("\n")}` : ""}`);
 } catch (e) {
   failed = true;
