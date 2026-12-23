@@ -12,6 +12,7 @@ import {
   createHistory,
   imagePage,
   insertPages,
+  mmToPt,
   movePages,
   newId,
   orient,
@@ -46,7 +47,9 @@ import { dirOf, isOfficeName, platform, type FileKind, type PickedFile } from ".
 import { readRecent, forgetRecent, rememberFile, type RecentEntry } from "./recent";
 import { ensureRedactionsApplied } from "./redaction";
 import {
+  askImageLayout,
   askPassword,
+  type ImageLayout,
   commit,
   confirmDialog,
   getDoc,
@@ -153,10 +156,21 @@ async function openPdf(file: PickedFile) {
   }
 }
 
-async function imageToPage(file: PickedFile): Promise<PageRef> {
+/** 画像を開く・挿入するときの既定の用紙（A4、画像の向きに合わせる、余白なし） */
+const DEFAULT_IMAGE_LAYOUT: ImageLayout = { paper: "A4", orientation: "auto", marginMm: 0 };
+
+async function imageToPage(file: PickedFile, layout: ImageLayout = DEFAULT_IMAGE_LAYOUT): Promise<PageRef> {
   const info = await registerImage(file);
-  const paper = orient(PAPER_SIZES.A4, info.width > info.height ? "landscape" : "portrait");
-  return imagePage(info.id, info, paper, 0);
+  const margin = mmToPt(Math.max(0, layout.marginMm));
+  if (layout.paper === "image") {
+    // 画像と同じ大きさ（96dpi として px → pt）に余白を足す
+    const paper = { width: info.width * 0.75 + margin * 2, height: info.height * 0.75 + margin * 2 };
+    return imagePage(info.id, info, paper, margin);
+  }
+  const auto = info.width > info.height ? "landscape" : "portrait";
+  const paper = orient(PAPER_SIZES[layout.paper], layout.orientation === "auto" ? auto : layout.orientation);
+  // 余白は用紙の短い辺の半分より小さくする（画像を置く場所がなくならないように）
+  return imagePage(info.id, info, paper, Math.min(margin, Math.min(paper.width, paper.height) / 2 - 10));
 }
 
 /** 読み込んだファイル（PDF は元ファイルとして Worker に登録済み、画像は1ページ分） */
@@ -166,7 +180,7 @@ type Loaded = { key: string; file: PickedFile } & (
 );
 
 /** ファイルを順に読み込む。途中で中止・失敗したら、読み込んだ元ファイルを解放する */
-async function loadFiles(files: PickedFile[], task: BusyTask): Promise<Loaded[]> {
+async function loadFiles(files: PickedFile[], task: BusyTask, layout?: ImageLayout): Promise<Loaded[]> {
   const loaded: Loaded[] = [];
   const skipped: string[] = [];
   try {
@@ -194,7 +208,7 @@ async function loadFiles(files: PickedFile[], task: BusyTask): Promise<Loaded[]>
         const opened = await openPdf(pdfFile);
         if (opened) loaded.push({ key, file: pdfFile, kind: "pdf", ...opened });
       } else if (isImage(f)) {
-        loaded.push({ key, file: f, kind: "image", page: await imageToPage(f) });
+        loaded.push({ key, file: f, kind: "image", page: await imageToPage(f, layout) });
       } else skipped.push(f.name);
     }
     task.progress(files.length, files.length);
@@ -264,13 +278,13 @@ async function confirmDiscard(): Promise<boolean> {
 }
 
 /** 新しく開く（今の文書を置き換える）。複数なら順番と使うページを選んでから結合する */
-export async function openAsNew(files: PickedFile[]) {
+export async function openAsNew(files: PickedFile[], layout?: ImageLayout) {
   if (!files.length || !(await confirmDiscard())) return;
   await withBusy(
     "ファイルを開いています…",
     async (task) => {
       const before = Object.keys(useEditor.getState().sources);
-      const loaded = await loadFiles(files, task);
+      const loaded = await loadFiles(files, task, layout);
       if (!loaded.length) return;
       const r = await arrange(loaded, "open", 0);
       if (!r) return;
@@ -386,9 +400,12 @@ export async function insertImagesWithDialog() {
   if (files.length) await insertFiles(files);
 }
 
+/** 画像から PDF を作る：画像を選び、用紙サイズ・向き・余白を決めてから開く（C-01） */
 export async function imagesToPdfWithDialog() {
   const files = await platform.pickImages();
-  if (files.length) await openAsNew(files);
+  if (!files.length) return;
+  const layout = await askImageLayout(files.length);
+  if (layout) await openAsNew(files, layout);
 }
 
 /** 文書から参照されなくなった元ファイルを Worker から解放する（取り消し履歴が空になったときだけ） */

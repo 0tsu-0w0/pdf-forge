@@ -211,6 +211,7 @@ const icons = {
   zoomOut: <I d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5M8 11h6" />,
   zoomIn: <I d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5M8 11h6M11 8v6" />,
   fit: <I d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4" />,
+  fitPage: <I d="M7 3h10v18H7zM10 7h4M10 11h4M10 15h4" />,
   grid: <I d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />,
   pages: <I d="M7 3h10v8H7zM7 13h10v8H7z" />,
   stamp: <I d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM9 17h6M10 7h4M12 7v6" />,
@@ -249,6 +250,19 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
     if (!el || !doc.pages.length) return;
     const widest = Math.max(...doc.pages.map((p) => pageGeometry(p).size.width));
     useEditor.setState({ zoom: Math.max(0.1, (el.clientWidth - 64) / (widest * PX_PER_PT_AT_100)) });
+  };
+
+  /** ページ全体が画面に入る倍率にする（いちばん大きいページに合わせ、今のページを表示し直す） */
+  const fitPage = () => {
+    const el = document.querySelector(".viewer");
+    if (!el || !doc.pages.length) return;
+    const sizes = doc.pages.map((p) => pageGeometry(p).size);
+    const widest = Math.max(...sizes.map((s) => s.width));
+    const tallest = Math.max(...sizes.map((s) => s.height));
+    const zoom = Math.min((el.clientWidth - 64) / (widest * PX_PER_PT_AT_100), (el.clientHeight - 48) / (tallest * PX_PER_PT_AT_100));
+    useEditor.setState({ zoom: Math.max(0.1, zoom) });
+    const active = useEditor.getState().activePageId;
+    if (active) requestAnimationFrame(() => requestScroll(active));
   };
 
   const decorations = doc.decorations ?? {};
@@ -436,7 +450,8 @@ export function Toolbar({ view, setView }: { view: "pages" | "grid"; setView: (v
           {Math.round(zoom * 100)}%
         </span>
         <Btn label="拡大" icon={icons.zoomIn} onClick={() => useEditor.setState({ zoom: zoomStep(zoom, 1) })} disabled={!hasDoc} shortcut="Ctrl++" compact />
-        <Btn label="幅に合わせる" icon={icons.fit} onClick={fitWidth} disabled={!hasDoc || view === "grid"} compact />
+        <Btn label="幅に合わせる" icon={icons.fit} onClick={fitWidth} disabled={!hasDoc || view === "grid"} testId="fit-width" compact />
+        <Btn label="ページ全体" title="ページ全体を表示" icon={icons.fitPage} onClick={fitPage} disabled={!hasDoc || view === "grid"} testId="fit-page" compact />
       </Group>
     </div>
   );

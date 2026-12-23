@@ -20,6 +20,7 @@ import {
   type ImageInfo,
   type SourceInfo,
   type StampShape,
+  type PaperName,
 } from "@pdf-forge/core";
 import type { SaveTarget } from "../platform";
 
@@ -90,6 +91,7 @@ export type Dialog =
   | { kind: "certSign" }
   | { kind: "verifySignatures" }
   | { kind: "password"; fileName: string; retry: boolean; resolve: (pw: string | null) => void }
+  | { kind: "imageLayout"; count: number; resolve: (layout: ImageLayout | null) => void }
   | { kind: "confirm"; title: string; message: string; okLabel: string; resolve: (ok: boolean) => void }
   | ({ kind: "files"; resolve: (r: FilesResult | null) => void } & FilesRequest);
 
@@ -356,6 +358,31 @@ export async function withBusy<T>(
 
 export function requestScroll(pageId: string) {
   useEditor.setState((s) => ({ scrollRequest: { pageId, seq: (s.scrollRequest?.seq ?? 0) + 1 } }));
+}
+
+/** 画像から PDF を作るときの用紙（C-01） */
+export interface ImageLayout {
+  /** 用紙サイズ。image は画像と同じ大きさ（96dpi として）に余白を足した大きさ */
+  paper: PaperName | "image";
+  /** auto は画像ごとに、横長なら横・縦長なら縦 */
+  orientation: "auto" | "portrait" | "landscape";
+  /** 上下左右の余白（mm） */
+  marginMm: number;
+}
+
+export function askImageLayout(count: number): Promise<ImageLayout | null> {
+  return new Promise((resolve) =>
+    useEditor.setState({
+      dialog: {
+        kind: "imageLayout",
+        count,
+        resolve: (layout) => {
+          useEditor.setState({ dialog: null });
+          resolve(layout);
+        },
+      },
+    }),
+  );
 }
 
 export function askPassword(fileName: string, retry: boolean): Promise<string | null> {
